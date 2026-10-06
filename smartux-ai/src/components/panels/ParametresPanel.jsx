@@ -151,7 +151,7 @@ function ParametresPanel({ user, fontSize, setFontSize, density, setDensity }) {
         <table style={{ fontSize: 13, lineHeight: 2.1, width: "100%" }}>
           <tbody>
             {[
-              ["URL API",       "http://localhost:3001"],
+              ["URL API",       window.location.origin],
               ["Modèle LLM",    "llama-3.3-70b-versatile (Groq)"],
               ["Projet",        "SILLAGE — CRIStAL × Centrale Lille"],
               ["Version",       "1.0.0"],

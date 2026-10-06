@@ -10,10 +10,40 @@ SmartUX-AI est un prototype explorant des interfaces augmentées par l'IA pour *
 
 ---
 
+## Démo en ligne
+
+Application déployée sur Render (plan gratuit) : **https://smartux-ai.onrender.com**
+
+> Le plan gratuit met le service en veille après 15 min d'inactivité : le premier chargement peut prendre **~50 secondes** (réveil du serveur). Les chargements suivants sont instantanés.
+
+Sans clé `GROQ_API_KEY` configurée sur le serveur, l'IA fonctionne en **mode démo** (réponses simulées, `GET /api/health` renvoie `demo: true`).
+
+Identifiants de test (écran « Mot de passe ») :
+
+| Identifiant | Mot de passe | Rôle |
+|-------------|--------------|------|
+| `martin`    | `sophie2024` | Médecin — Cardiologie (accès 4) |
+| `simon`     | `pierre2024` | Infirmier — Urgences (accès 3) |
+| `admin`     | `admin`      | Super Administrateur (accès 5) |
+
+## Déploiement Render
+
+Un seul Web Service gratuit sert à la fois l'API Express et le build React (`render.yaml` à la racine du dépôt).
+
+1. Pousser le dépôt sur GitHub.
+2. Sur [dashboard.render.com](https://dashboard.render.com) : **New > Blueprint**.
+3. Sélectionner le dépôt : Render lit `render.yaml` (`rootDir: smartux-ai`, build `npm install && npm run build`, start `node server.js`).
+4. Renseigner la variable `GROQ_API_KEY` (clé `gsk_...` de [console.groq.com](https://console.groq.com)) — facultatif : sans elle, le mode démo s'active.
+5. Lancer le déploiement, puis ouvrir l'URL `https://<nom>.onrender.com`.
+
+Note : le disque du plan gratuit est éphémère — la base SQLite (prescriptions) est réinitialisée à chaque redéploiement ou réveil.
+
+---
+
 ## Prérequis
 
 - [Node.js](https://nodejs.org/) v18 ou supérieur
-- Un compte [Groq](https://console.groq.com) (gratuit) pour obtenir une clé API
+- Un compte [Groq](https://console.groq.com) (gratuit) pour obtenir une clé API (facultatif : sans clé, le serveur démarre en mode démo avec des réponses IA simulées)
 
 ---
 
@@ -60,7 +90,7 @@ node server.js
 npm start
 ```
 
-Ouvrir [http://localhost:3000](http://localhost:3000) dans le navigateur.
+Ouvrir [http://localhost:3000](http://localhost:3000) dans le navigateur. Le champ `"proxy"` de `smartux-ai/package.json` relaie les appels `/api/*` vers le backend (port 3001) : pas de problème CORS, et le front utilise des URLs relatives.
 
 Le flux NLP passe entièrement par le serveur local :
 
