@@ -63,9 +63,10 @@ const sihAdapter = createAdapter();
 const PORT = Number(process.env.PORT) || 3001;
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, "sillage.db");
 
-if (!process.env.GROQ_API_KEY) {
-  console.error("GROQ_API_KEY manquante — ajoutez-la dans .env");
-  process.exit(1);
+// Sans clé Groq, les routes IA renvoient des réponses simulées (démo en ligne)
+const DEMO_MODE = !process.env.GROQ_API_KEY;
+if (DEMO_MODE) {
+  console.warn("GROQ_API_KEY manquante — mode DEMO : réponses IA simulées.");
 }
 
 const app = express();
@@ -333,10 +334,78 @@ app.get("/api/medicaments", async (req, res) => {
   }
 });
 
+// GET /api/health — sonde Render + indique si l'IA est simulée
+app.get("/api/health", (req, res) => {
+  res.json({ ok: true, demo: DEMO_MODE });
+});
+
+// ─── Réponses IA simulées (DEMO_MODE) ─────────────────────────────────────────
+const DEMO_DISCLAIMER = "Analyse assistée par IA — vérification clinique recommandée";
+
+// Extraction NLP sommaire par expressions régulières (même format JSON que le LLM)
+function demoParseNlp(phrase) {
+  const out = {};
+  const lower = phrase.toLowerCase();
+  const patient = phrase.match(/(?:patient[e]?|mme|m\.|mr|pour)\s+([A-ZÀ-Ý][\wÀ-ÿ'-]+)/);
+  if (patient) out.patient = patient[1];
+  if (/radio|scanner|irm|échograph|echograph|bilan/.test(lower)) out.action = "planifier";
+  else if (/transf/.test(lower)) out.action = "transfert";
+  else if (/allergie|signal/.test(lower)) out.action = "signaler";
+  else if (/stopp|arrêt|arret/.test(lower)) out.action = "stopper";
+  else if (/modifi/.test(lower)) out.action = "modifier";
+  else out.action = "prescrire";
+  const drug = phrase.match(/(?:\d+[.,]?\d*\s?(?:mg|g|ui|µg|mcg|ml)\s+(?:de |d')?)([A-Za-zÀ-ÿ-]+)/i);
+  if (drug) out.medicament = drug[1];
+  const dose = phrase.match(/\d+[.,]?\d*\s?(?:mg|g|ui|µg|mcg|ml)/i);
+  if (dose) out.dose = dose[0].replace(/\s+/g, "");
+  if (/per os|\bpo\b|oral/.test(lower)) out.voie = "Per os";
+  else if (/\biv\b|intraveineu/.test(lower)) out.voie = "IV";
+  else if (/\bim\b|intramuscul/.test(lower)) out.voie = "IM";
+  else if (/\bsc\b|sous-cutan|sous cutan/.test(lower)) out.voie = "SC";
+  const freq = phrase.match(/toutes les \d+\s?h|\d+\s?fois (?:par|\/) jour/i);
+  if (freq) out.frequence = freq[0];
+  const ch = phrase.match(/chambre\s+(\w+)/i);
+  if (ch) out.chambre = ch[1];
+  const exam = phrase.match(/(radiographie[^,.—]*|scanner[^,.—]*|irm[^,.—]*|échographie[^,.—]*)/i);
+  if (exam) out.examen = exam[1].replace(/\s+(?:en urgence|pour|chambre).*$/i, "").trim();
+  const allergie = phrase.match(/allergie à (?:la |l'|le )?([\wÀ-ÿ-]+)/i);
+  if (allergie) out.allergie = allergie[1];
+  out.priorite = /stat/.test(lower) ? "STAT" : /urgen/.test(lower) ? "urgente" : "normale";
+  return JSON.stringify(out);
+}
+
+const DEMO_ALERT_TEXT =
+  `${DEMO_DISCLAIMER}.\n\n` +
+  "**MODERE** : Peut-être une surveillance à prévoir selon la fonction rénale et les traitements en cours — " +
+  "vérifier les constantes et la biologie récentes avant administration.\n" +
+  "**FAIBLE** : Mode démonstration — cette vérification est simulée et ne reflète pas une analyse réelle du dossier.";
+
+const DEMO_CHAT_TEXT =
+  `${DEMO_DISCLAIMER}. ` +
+  "Ceci est une réponse simulée (mode démonstration, aucune clé IA configurée sur ce serveur). " +
+  "D'après le contexte fourni, je peux résumer le dossier du patient sélectionné, ses allergies connues, " +
+  "ses prescriptions en cours et ses dernières constantes. " +
+  "Je ne pose pas de diagnostic : toute hypothèse doit être vérifiée par le clinicien.";
+
+// Choisit la réponse simulée selon le prompt reçu (NLP JSON, alertes, ou texte libre)
+function demoCompletion(messages = []) {
+  const last = messages[messages.length - 1]?.content || "";
+  const system = messages.find(m => m.role === "system")?.content || "";
+  if (last.includes("assistant NLP médical")) {
+    const phrase = (last.match(/Phrase : "([\s\S]*)"\s*$/) || [])[1] || "";
+    return demoParseNlp(phrase);
+  }
+  if (system.includes("vérification des prescriptions")) return DEMO_ALERT_TEXT;
+  return DEMO_CHAT_TEXT;
+}
+
 // Route Groq NLP
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 
 app.post("/api/claude", async (req, res) => {
+  if (DEMO_MODE) {
+    return res.json({ content: [{ text: demoCompletion(req.body.messages) }] });
+  }
   try {
     const { messages, max_tokens = 1000 } = req.body;
     const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -371,6 +440,17 @@ app.post("/api/claude-stream", async (req, res) => {
   res.flushHeaders(); // Send headers immediately — without this Express buffers and stream appears non-streaming
 
   const { messages, max_tokens = 1000 } = req.body;
+
+  if (DEMO_MODE) {
+    // Même protocole que le flux Groq : un token par évènement, puis [DONE]
+    for (const token of demoCompletion(messages).match(/\S+\s*/g) || []) {
+      res.write(`data: ${token}\n\n`);
+      await new Promise(r => setTimeout(r, 25));
+    }
+    res.write("data: [DONE]\n\n");
+    return res.end();
+  }
+
   let buffer = "";
 
   try {
@@ -420,5 +500,9 @@ app.post("/api/claude-stream", async (req, res) => {
     res.end();
   }
 });
+
+// ─── Front React (build de production) — après toutes les routes /api ─────────
+app.use(express.static(path.join(__dirname, "build")));
+app.get(/^\/(?!api).*/, (req, res) => res.sendFile(path.join(__dirname, "build", "index.html")));
 
 app.listen(PORT, () => console.log(`Serveur SILLAGE sur http://localhost:${PORT}`));
