@@ -12,8 +12,9 @@
 import { useState, useReducer, useRef, useCallback, useEffect } from "react";
 import { ACCENT, ACCENT2, MUTED, RED, BORDER, CARD } from "../../constants/theme";
 import { buildAllPatientsContext, buildChatSystemPrompt } from "../../ai/prompts";
+import { API_BASE } from "../../api/client";
 
-const API_STREAM = "http://localhost:3001/api/claude-stream";
+const API_STREAM = `${API_BASE}/api/claude-stream`;
 
 // ── Chat state reducer ────────────────────────────────────────────────────────
 

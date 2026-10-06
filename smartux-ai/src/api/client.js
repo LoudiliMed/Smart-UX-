@@ -1,10 +1,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  API CLIENT
-//  All HTTP calls to the local Express backend (server.js on port 3001).
+//  All HTTP calls to the Express backend (server.js).
 //  Centralising them here makes it easy to swap the base URL or auth headers.
+//  Empty base = same origin (production build served by Express, or CRA proxy in dev).
 // ─────────────────────────────────────────────────────────────────────────────
 
-const API_BASE = "http://localhost:3001";
+export const API_BASE = process.env.REACT_APP_API_URL || "";
 
 // ── Safety disclaimer injected/verified on every AI response ─────────────────
 //  SAFE-02: dual-layer enforcement — layer 1 is the system prompt,
