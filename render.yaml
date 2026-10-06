@@ -12,5 +12,7 @@ services:
         sync: false
       - key: SIH_ADAPTER
         value: local
+      - key: CI
+        value: "false"
       - key: NODE_VERSION
         value: "22"

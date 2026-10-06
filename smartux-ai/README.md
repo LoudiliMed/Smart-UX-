@@ -4,6 +4,36 @@ Prototype d'assistant clinique intelligent pour la prescription medicamenteuse h
 
 Projet de recherche CRIStAL x Centrale Lille.
 
+## Démo en ligne
+
+Application déployée sur Render (plan gratuit) : **https://smartux-ai.onrender.com**
+
+> Le plan gratuit met le service en veille après 15 min d'inactivité : le premier chargement peut prendre **~50 secondes** (réveil du serveur). Les chargements suivants sont instantanés.
+
+Sans clé `GROQ_API_KEY` configurée sur le serveur, l'IA fonctionne en **mode démo** (réponses simulées, `GET /api/health` renvoie `demo: true`).
+
+Identifiants de test (écran « Mot de passe ») :
+
+| Identifiant | Mot de passe | Rôle |
+|-------------|--------------|------|
+| `martin`    | `sophie2024` | Médecin — Cardiologie (accès 4) |
+| `simon`     | `pierre2024` | Infirmier — Urgences (accès 3) |
+| `admin`     | `admin`      | Super Administrateur (accès 5) |
+
+## Déploiement Render
+
+Un seul Web Service gratuit sert à la fois l'API Express et le build React (`render.yaml` à la racine du dépôt).
+
+1. Pousser le dépôt sur GitHub.
+2. Sur [dashboard.render.com](https://dashboard.render.com) : **New > Blueprint**.
+3. Sélectionner le dépôt : Render lit `render.yaml` (`rootDir: smartux-ai`, build `npm install && npm run build`, start `node server.js`).
+4. Renseigner la variable `GROQ_API_KEY` (clé `gsk_...` de [console.groq.com](https://console.groq.com)) — facultatif : sans elle, le mode démo s'active.
+5. Lancer le déploiement, puis ouvrir l'URL `https://<nom>.onrender.com`.
+
+Note : le disque du plan gratuit est éphémère — la base SQLite (prescriptions) est réinitialisée à chaque redéploiement ou réveil.
+
+---
+
 ## Obtenir une cle API Groq
 
 Le serveur utilise [Groq](https://groq.com) pour l'inference LLM (llama-3.3-70b). Un compte gratuit suffit pour tester le prototype.
@@ -38,20 +68,23 @@ node server.js                # API backend — port 3001
 npm start                     # React frontend — port 3000
 ```
 
-Les deux processus doivent tourner simultanement.
+Les deux processus doivent tourner simultanement. Le champ `"proxy": "http://localhost:3001"` de `package.json` fait relayer les appels `/api/*` du serveur de dev CRA (port 3000) vers Express (port 3001) : pas de probleme CORS, et le front utilise des URLs relatives. Ouvrez http://localhost:3000.
+
+Pour un build de production en local : `npm run build && node server.js`, puis http://localhost:3001 (Express sert le build React).
 
 ## Variables d'environnement
 
 | Variable          | Requis | Defaut       | Description                                    |
 |-------------------|--------|--------------|------------------------------------------------|
-| `GROQ_API_KEY`    | oui    | —            | Cle API Groq (llama-3.3-70b)                  |
-| `PORT`            | non    | `3001`       | Port du serveur Express                        |
+| `GROQ_API_KEY`    | non    | —            | Cle API Groq (llama-3.3-70b) — absente : mode demo |
+| `PORT`            | non    | `3001`       | Port du serveur Express (injecte par Render)   |
+| `REACT_APP_API_URL` | non  | `""`         | Base d'URL de l'API cote front (vide = meme origine) |
 | `DB_PATH`         | non    | `sillage.db` | Chemin vers la base SQLite                     |
 | `SIH_ADAPTER`     | non    | `local`      | Source de donnees : `local` ou `fhir`          |
 | `FHIR_BASE_URL`   | non*   | —            | URL racine FHIR R4 (`*` requis si `fhir`)      |
 | `FHIR_AUTH_TOKEN` | non    | —            | Authorization header pour le serveur FHIR      |
 
-Le serveur refuse de demarrer si `GROQ_API_KEY` est absente (ou `FHIR_BASE_URL` si `SIH_ADAPTER=fhir`).
+Si `GROQ_API_KEY` est absente, le serveur demarre en mode demo (reponses IA simulees). `FHIR_BASE_URL` reste requis si `SIH_ADAPTER=fhir`.
 
 ## Architecture
 
@@ -86,6 +119,7 @@ smartux-ai/
 
 | Methode | Route                              | Description                                        |
 |---------|------------------------------------|----------------------------------------------------|
+| GET     | `/api/health`                      | Sonde de sante `{ ok, demo }`                      |
 | POST    | `/api/auth`                        | Authentification (login + mot de passe)            |
 | GET     | `/api/prescriptions`               | Liste toutes les prescriptions                     |
 | POST    | `/api/prescriptions`               | Enregistre une prescription                        |
