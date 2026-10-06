@@ -12,7 +12,7 @@
  * 6. Called without history argument — defaults to [] (no extra messages)
  */
 
-import { callClaudeChat } from "../SmartUX_AI_Bots";
+import { callAIChat as callClaudeChat } from "../api/client";
 
 // Mock global fetch for all tests
 global.fetch = jest.fn();
@@ -70,7 +70,7 @@ test("Test 3: throws Error when fetch returns non-ok status", async () => {
 
   await expect(
     callClaudeChat("system prompt", "user message")
-  ).rejects.toThrow("Claude API error: 500");
+  ).rejects.toThrow("AI API error: 500");
 });
 
 // Test 4: Passes history messages in correct order (history before user message)

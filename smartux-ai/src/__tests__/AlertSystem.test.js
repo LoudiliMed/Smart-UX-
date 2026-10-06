@@ -1,7 +1,8 @@
 import React from 'react';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { AlertSystem, parseAlertResponse } from '../SmartUX_AI_Bots';
+import { AlertSystem } from '../components/alerts/AlertSystem';
+import { parseAlertResponse } from '../ai/prompts';
 
 jest.mock('../database', () => ({
   DB_PATIENTS: [],
@@ -147,7 +148,7 @@ describe('AlertSystem', () => {
     await act(async () => { await new Promise(r => setTimeout(r, 1500)); });
     const banner = container.querySelector('[data-severity="CRITIQUE"]'); 
     expect(banner).toHaveStyle('border-left: 4px solid #EF4444');
-  };
+  });
   
 });
 

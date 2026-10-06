@@ -24,7 +24,7 @@ jest.mock('../database', () => ({
   DB_IMAGERIE: [],
 }));
 
-import { buildDossierContext } from '../SmartUX_AI_Bots';
+import { buildDossierContext } from '../ai/prompts';
 
 const patient1 = {
   patient_id: 1,
