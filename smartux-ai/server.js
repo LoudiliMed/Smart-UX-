@@ -336,7 +336,7 @@ app.get("/api/medicaments", async (req, res) => {
 
 // GET /api/health — sonde Render + indique si l'IA est simulée
 app.get("/api/health", (req, res) => {
-  res.json({ ok: true, demo: DEMO_MODE });
+  res.json({ ok: true, demo: DEMO_MODE, model: DEMO_MODE ? null : GROQ_MODEL });
 });
 
 // ─── Réponses IA simulées (DEMO_MODE) ─────────────────────────────────────────
@@ -401,6 +401,11 @@ function demoCompletion(messages = []) {
 
 // Route Groq NLP
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
+// Modèle configurable sans toucher au code (liste : GET https://api.groq.com/openai/v1/models)
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+// Les modèles gpt-oss raisonnent avant de répondre ; ce raisonnement consomme max_tokens.
+// "low" le garde court pour laisser la place à la réponse.
+const groqExtra = GROQ_MODEL.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : {};
 
 app.post("/api/claude", async (req, res) => {
   if (DEMO_MODE) {
@@ -415,13 +420,14 @@ app.post("/api/claude", async (req, res) => {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "llama-3.3-70b-versatile",
+        model: GROQ_MODEL,
         messages,
         max_tokens,
         temperature: 0.1,
+        ...groqExtra,
       }),
     });
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.choices?.[0]) {
       const msg = data.error?.message || `Groq HTTP ${response.status}`;
       return res.status(502).json({ error: msg });
@@ -461,13 +467,21 @@ app.post("/api/claude-stream", async (req, res) => {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "llama-3.3-70b-versatile",
+        model: GROQ_MODEL,
         messages,
         max_tokens,
         temperature: 0.3,
         stream: true,
+        ...groqExtra,
       }),
     });
+
+    // Erreur Groq (modèle inaccessible, clé invalide…) : la remonter au lieu d'un flux vide
+    if (!groqRes.ok) {
+      const err = await groqRes.json().catch(() => ({}));
+      res.write(`data: [ERROR] ${err.error?.message || `Groq HTTP ${groqRes.status}`}\n\n`);
+      return res.end();
+    }
 
     const reader = groqRes.body.getReader();
     const decoder = new TextDecoder();

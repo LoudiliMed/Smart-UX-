@@ -95,7 +95,7 @@ Ouvrir [http://localhost:3000](http://localhost:3000) dans le navigateur. Le cha
 Le flux NLP passe entièrement par le serveur local :
 
 ```
-React (port 3000) → POST /api/claude (port 3001) → API Groq → llama-3.3-70b-versatile
+React (port 3000) → POST /api/claude (port 3001) → API Groq → modele `GROQ_MODEL` (defaut openai/gpt-oss-120b)
 ```
 
 ---
