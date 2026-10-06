@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: smartux-ai
+    runtime: node
+    plan: free
+    rootDir: smartux-ai
+    buildCommand: npm install && npm run build
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false
+      - key: SIH_ADAPTER
+        value: local
+      - key: NODE_VERSION
+        value: "22"
