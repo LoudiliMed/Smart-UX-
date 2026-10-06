@@ -36,7 +36,7 @@ Note : le disque du plan gratuit est éphémère — la base SQLite (prescriptio
 
 ## Obtenir une cle API Groq
 
-Le serveur utilise [Groq](https://groq.com) pour l'inference LLM (llama-3.3-70b). Un compte gratuit suffit pour tester le prototype.
+Le serveur utilise [Groq](https://groq.com) pour l'inference LLM (modele configurable via `GROQ_MODEL`, defaut `openai/gpt-oss-120b`). Un compte gratuit suffit pour tester le prototype.
 
 1. Creez un compte sur [console.groq.com](https://console.groq.com)
 2. Allez dans **API Keys** → **Create API Key**
@@ -76,7 +76,8 @@ Pour un build de production en local : `npm run build && node server.js`, puis h
 
 | Variable          | Requis | Defaut       | Description                                    |
 |-------------------|--------|--------------|------------------------------------------------|
-| `GROQ_API_KEY`    | non    | —            | Cle API Groq (llama-3.3-70b) — absente : mode demo |
+| `GROQ_API_KEY`    | non    | —            | Cle API Groq — absente : mode demo |
+| `GROQ_MODEL`      | non    | `openai/gpt-oss-120b` | Modele Groq utilise |
 | `PORT`            | non    | `3001`       | Port du serveur Express (injecte par Render)   |
 | `REACT_APP_API_URL` | non  | `""`         | Base d'URL de l'API cote front (vide = meme origine) |
 | `DB_PATH`         | non    | `sillage.db` | Chemin vers la base SQLite                     |

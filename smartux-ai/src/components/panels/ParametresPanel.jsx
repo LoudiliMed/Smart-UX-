@@ -152,7 +152,7 @@ function ParametresPanel({ user, fontSize, setFontSize, density, setDensity }) {
           <tbody>
             {[
               ["URL API",       window.location.origin],
-              ["Modèle LLM",    "llama-3.3-70b-versatile (Groq)"],
+              ["Modèle LLM",    "Groq (variable GROQ_MODEL)"],
               ["Projet",        "SILLAGE — CRIStAL × Centrale Lille"],
               ["Version",       "1.0.0"],
               ["Environnement", "Développement"],
