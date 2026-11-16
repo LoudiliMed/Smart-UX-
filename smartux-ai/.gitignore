@@ -28,3 +28,12 @@ yarn-error.log*
 *.db
 *.sqlite
 *.sqlite3
+
+# Ancien clone imbriqué parasite (à ne pas versionner)
+/Smart-UX-/
+
+# Poids de modele (trop lourd pour git)
+*.gguf
+
+# Base publique des médicaments : fichiers téléchargés et référentiel généré (npm run bdpm)
+data/bdpm/

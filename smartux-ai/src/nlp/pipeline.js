@@ -1,0 +1,342 @@
+// ─────────────────────────────────────────────────────────────────────────────
+//  NLP v2 — orchestrateur
+//
+//   extraction LLM ─► ancrer() ─► état ─► analyser() ─► ordres + alertes + questions
+//                                   ▲                         │
+//                                   └── appliquerReponse*() ◄─┘  (une réponse par question)
+//
+//  L'« état » ne contient que des extraits ancrés dans le texte saisi : tout le
+//  reste (valeurs, complétude, alertes) est recalculé à chaque appel, côté
+//  serveur, ce qui empêche un client de contourner les contrôles.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { trouverExtrait, norm } from "./texte.js";
+import { CHAMPS_ORDRE, TYPES_ORDRE } from "./schema.js";
+import { LECTEURS, lireVoie, lireFrequence, lireDuree, UNITES_ORALES } from "./normalisation.js";
+import {
+  resoudreMedicament, resoudrePatient, voieParDefaut, profilPatient, nomPatient, mentionPatientDansTexte,
+} from "./resolution.js";
+import { champsManquants, controler, OBLIGATOIRES } from "./completude.js";
+import { planifierQuestions, libelleOrdre } from "./questions.js";
+import { rediger, phraseOrdre, entetePatient, texteDose } from "./redaction.js";
+import { examensDansTexte } from "./filtre.js";
+
+const clone = (x) => JSON.parse(JSON.stringify(x));
+
+const NEGATION = /^(pas|ne|ni|sans|eviter|surtout pas|jamais|aucun)\b/;
+
+/**
+ * Le modèle trouve parfois la bonne information mais la range dans la mauvaise
+ * case (« maximum 4 fois par jour » en priorité, « suite à une chute » en
+ * commentaire). Le code la reclasse d'après son contenu.
+ */
+function reclasser(o) {
+  const e = o.extraits;
+  const medicament = o.type === "prescrire" || o.type === "modifier";
+  for (const champ of ["priorite", "commentaire"]) {
+    const ex = e[champ];
+    if (!ex) continue;
+    let cible = null;
+    if (medicament && !e.frequence && lireFrequence(ex.texte)) cible = "frequence";
+    else if (medicament && !e.duree && lireDuree(ex.texte)) cible = "duree";
+    else if (o.type === "examen" && champ === "commentaire" && !e.indication && !NEGATION.test(norm(ex.texte))) cible = "indication";
+    if (cible) {
+      e[cible] = { ...ex, reclasse_depuis: champ };
+      delete e[champ];
+    }
+  }
+  return o;
+}
+
+/**
+ * « Lovenox et Kardégic pendant 10 jours » : un attribut placé après des
+ * médicaments simplement coordonnés vaut pour chacun d'eux. Jamais la dose
+ * (propre à chaque molécule), et pas quand chaque médicament a ses propres
+ * attributs (« Coumadine 5mg le soir et Advil … pendant 3 jours »).
+ */
+const PARTAGEABLES = ["voie", "frequence", "duree", "debut", "si_besoin"];
+const SEULEMENT_COORDINATION = /^[\s,]*(et|ainsi que|plus|avec|\+)?[\s,]*$/;
+
+function propagerAttributsPartages(etat) {
+  const p = norm(etat.phrase);
+  const meds = etat.ordres
+    .filter((o) => o.type === "prescrire" && o.extraits.medicament)
+    .map((o) => {
+      const nom = norm(o.extraits.medicament.texte);
+      return { o, pos: p.indexOf(nom), fin: p.indexOf(nom) + nom.length };
+    })
+    .filter((m) => m.pos >= 0)
+    .sort((a, b) => a.pos - b.pos);
+
+  const groupes = [];
+  for (const m of meds) {
+    const g = groupes.at(-1);
+    if (g && SEULEMENT_COORDINATION.test(p.slice(g.at(-1).fin, m.pos))) g.push(m);
+    else groupes.push([m]);
+  }
+
+  for (const g of groupes.filter((x) => x.length > 1)) {
+    const finGroupe = g.at(-1).fin;
+    for (const champ of PARTAGEABLES) {
+      const source = g.map((m) => m.o.extraits[champ])
+        .find((ex) => ex && p.indexOf(norm(ex.texte), finGroupe) !== -1);
+      if (!source) continue;
+      for (const m of g) if (!m.o.extraits[champ]) m.o.extraits[champ] = { ...source, partage: true };
+    }
+  }
+  return etat;
+}
+
+/**
+ * Le modèle a reformulé (« maximum 3 fois par jour » pour « jusqu'à 3 fois par
+ * jour ») : on cherche dans la phrase un passage qui, lu par les mêmes règles,
+ * donne la même valeur. C'est ce passage de la phrase qui est retenu, jamais la
+ * reformulation — la garantie « tout vient du texte saisi » est conservée.
+ */
+const CHAMPS_EQUIVALENCE = ["frequence", "duree", "dose", "voie"];
+const memeValeur = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function passageEquivalent(valeur, champ, texte) {
+  const lire = LECTEURS[champ];
+  if (!CHAMPS_EQUIVALENCE.includes(champ) || !lire) return null;
+  const cible = lire(valeur);
+  if (cible == null) return null;
+  // On compare les valeurs structurées, pas les libellés recopiés
+  const cle = (v) => (typeof v === "object" ? { ...v, libelle: undefined } : v);
+  const mots = norm(texte).split(" ");
+  for (let n = 1; n <= 6; n++) {
+    for (let i = 0; i + n <= mots.length; i++) {
+      const passage = mots.slice(i, i + n).join(" ");
+      const v = lire(passage);
+      if (v != null && memeValeur(cle(v), cle(cible))) return passage;
+    }
+  }
+  return null;
+}
+
+// ── 1. Ancrage : on ne garde que ce qui figure réellement dans le texte ──────
+export function ancrer(extraction, texte, origine = "phrase") {
+  const rejetes = [];
+  const ancre = (valeur, ordre, champ) => {
+    if (typeof valeur !== "string" || !valeur.trim()) return null;
+    const trouve = trouverExtrait(valeur, texte);
+    if (trouve) return { texte: valeur.trim(), origine, mode: trouve.mode };
+    // Reformulé, et parfois aussi rangé dans la mauvaise case (« maximum 3 fois par
+    // jour » en priorité) : le reclassement par contenu le remettra à sa place.
+    const equivalent = passageEquivalent(valeur, champ, texte) ??
+      (["priorite", "commentaire"].includes(champ)
+        ? passageEquivalent(valeur, "frequence", texte) ?? passageEquivalent(valeur, "duree", texte)
+        : null);
+    if (equivalent) return { texte: equivalent, origine, mode: "equivalent" };
+    rejetes.push({ ordre, champ, texte: valeur });
+    return null;
+  };
+
+  const ordres = (Array.isArray(extraction?.ordres) ? extraction.ordres : [])
+    .filter((o) => TYPES_ORDRE.includes(o?.type))
+    .map((o, i) => {
+      const extraits = {};
+      for (const champ of CHAMPS_ORDRE) {
+        const e = ancre(o[champ], i, champ);
+        if (e) extraits[champ] = e;
+      }
+      return reclasser({ type: o.type, extraits });
+    })
+    // Un ordre sans son élément central n'en est pas un : une « allergie » sans
+    // substance, un « examen » sans examen… (souvent une négation mal classée).
+    // Le transfert sans service reste : la destination sera demandée.
+    .filter((o) => o.type === "transfert" || !!o.extraits[OBLIGATOIRES[o.type][0]]);
+
+  return {
+    patient: ancre(extraction?.patient, null, "patient"),
+    chambre: ancre(extraction?.chambre, null, "chambre"),
+    ordres,
+    rejetes,
+  };
+}
+
+export function nouvelEtat(phrase, extraction) {
+  const etat = {
+    phrase, reponses: [], patient_force: null,
+    intention: extraction?.intention ?? null,
+    ...ancrer(extraction, phrase),
+  };
+  // Aucun ordre vu par le modèle, mais un examen nommé (hors question) : c'est un ordre
+  if (!etat.ordres.length && etat.intention !== "question") etat.ordres = examensDansTexte(phrase);
+  return propagerAttributsPartages(etat);
+}
+
+export { prefiltrer, decider, reponseFiltre } from "./filtre.js";
+
+// ── 2. Analyse : normalisation, référentiel, complétude, contrôles, questions ─
+function valeursOrdre(extraits, type) {
+  const v = {};
+  for (const champ of CHAMPS_ORDRE) {
+    const e = extraits[champ];
+    if (!e || champ === "medicament") continue;
+    v[champ] = LECTEURS[champ] ? LECTEURS[champ](e.texte) : e.texte;
+  }
+  if (extraits.medicament) {
+    v.medicament = resoudreMedicament(extraits.medicament.texte, v.voie);
+  }
+  // Voie déduite seulement pour une prescription, et si elle n'a pas été dite
+  if (!extraits.voie && type === "prescrire") {
+    const med = v.medicament?.statut === "ok" ? v.medicament.med : null;
+    v.voie = med ? voieParDefaut(med) : UNITES_ORALES.has(v.dose?.unite) ? "Per os" : null;
+    v.voie_deduite = v.voie != null;
+  }
+  return v;
+}
+
+export function analyser(etat, contexte = {}, actifs = []) {
+  let patient;
+  if (etat.patient_force != null) {
+    patient = { statut: "ok", patient: (resoudrePatient("", null, { patient_id: etat.patient_force })).patient, source: "reponse" };
+  } else {
+    patient = resoudrePatient(etat.patient?.texte, etat.chambre?.texte, contexte);
+    // Patient non extrait, ou introuvable : le code cherche lui-même dans la phrase
+    if (patient.statut === "manquant" || patient.statut === "inconnu") {
+      const repli = mentionPatientDansTexte(etat.phrase);
+      if (repli.mention || repli.chambre) {
+        const r = resoudrePatient(repli.mention, repli.chambre, contexte);
+        if (r.statut !== "inconnu") patient = r;
+      }
+    }
+  }
+  const profil = patient.statut === "ok" ? profilPatient(patient.patient) : null;
+
+  const ordres = etat.ordres.map((o, index) => {
+    const ordre = { index, type: o.type, extraits: o.extraits, valeurs: valeursOrdre(o.extraits, o.type) };
+    ordre.manquants = champsManquants(ordre);
+    ordre.libelle = libelleOrdre(ordre);
+    ordre.redaction = rediger(ordre);
+    ordre.phrase = phraseOrdre(ordre);
+    return ordre;
+  });
+
+  const actifsPatient = patient.statut === "ok"
+    ? actifs.filter((rx) => rx.patient_id === patient.patient.patient_id && !rx.is_cancelled)
+    : [];
+  const alertes = controler(ordres, profil, actifsPatient);
+  const questions = ordres.length ? planifierQuestions(patient, ordres) : [];
+
+  return {
+    etat,
+    patient: { ...patient, profil, entete: patient.statut === "ok" ? entetePatient(patient.patient, profil) : null },
+    ordres,
+    alertes,
+    questions,
+    vide: ordres.length === 0,
+    pret: ordres.length > 0 && questions.length === 0,
+    bloquant: alertes.some((a) => a.gravite === "CRITIQUE"),
+  };
+}
+
+// ── 3. Réponses aux questions ────────────────────────────────────────────────
+
+/** Réponse courte lisible par règles (« 5 », « IV », « Jean Dupont »). Renvoie null sinon. */
+export function appliquerReponseSimple(etat, question, reponse) {
+  const t = String(reponse || "").trim();
+  if (!t) return null;
+  const e = clone(etat);
+  e.reponses.push({ question: question.id, texte: t });
+
+  if (question.champs[0] === "patient") {
+    const r = resoudrePatient(t, null, {});
+    const parmi = (p) => !question.options?.length || question.options.includes(nomPatient(p));
+    const choix = r.statut === "ok" ? [r.patient] : (r.candidats || []);
+    const retenus = choix.filter(parmi);
+    if (retenus.length !== 1) return null;
+    e.patient_force = retenus[0].patient_id;
+    return e;
+  }
+
+  if (question.champs.length !== 1 || question.champs[0] === "modification") return null;
+  const champ = question.champs[0];
+  let texte = t;
+  if (champ === "duree" && /^\d+([.,]\d+)?$/.test(t)) texte = `${t} jours`;
+  if (champ === "frequence" && /^\d+$/.test(t)) texte = `${t} fois par jour`;
+  const lecteur = champ === "voie" ? lireVoie : LECTEURS[champ];
+  if (lecteur && lecteur(texte) == null) return null;
+
+  for (const i of question.cibles) {
+    e.ordres[i].extraits[champ] = { texte, origine: "reponse", mode: "exact" };
+  }
+  return e;
+}
+
+/** Réponse riche, passée par le LLM puis ancrée dans le texte de la réponse. */
+export function appliquerReponseExtraite(etat, question, reponse, extraction) {
+  const e = clone(etat);
+  e.reponses.push({ question: question.id, texte: String(reponse).trim() });
+  const sources = ancrer(extraction, reponse, "reponse").ordres;
+  if (!sources.length) return e;
+
+  const visees = question.champs.includes("modification")
+    ? ["dose", "frequence", "voie", "duree"]
+    : question.champs;
+
+  question.cibles.forEach((idx, k) => {
+    const cible = e.ordres[idx];
+    let src = sources.length === 1 ? sources[0] : null;
+    if (!src) {
+      // Plusieurs ordres dans la réponse : on apparie par médicament, sinon par position
+      const id = resoudreMedicament(cible.extraits.medicament?.texte).med?.id;
+      src = sources.find((s) => id && s.extraits.medicament &&
+        resoudreMedicament(s.extraits.medicament.texte).med?.id === id) || sources[k] || sources.at(-1);
+    }
+    for (const c of visees) if (src.extraits[c]) cible.extraits[c] = src.extraits[c];
+    // Les autres informations données au passage complètent sans écraser
+    for (const [c, ex] of Object.entries(src.extraits)) {
+      if (c !== "medicament" && !cible.extraits[c]) cible.extraits[c] = ex;
+    }
+  });
+  return e;
+}
+
+// ── 4. Lignes prêtes pour la table `prescriptions` ───────────────────────────
+const ACTION_HISTORIQUE = {
+  prescrire: "prescrire", arreter: "stopper", modifier: "modifier",
+  examen: "planifier", transfert: "transfert", allergie: "signaler",
+};
+
+export function lignesPrescription(resultat) {
+  const { etat, patient } = resultat;
+  const p = patient.patient;
+  const maintenant = new Date().toISOString();
+  return resultat.ordres.map((o) => {
+    const v = o.valeurs;
+    const med = v.medicament?.med;
+    const notes = phraseOrdre(o);   // la ligne rédigée, telle qu'affichée au prescripteur
+    const approx = Object.values(o.extraits).some((e) => e.mode === "approx");
+
+    return {
+      patient_id:         p?.patient_id ?? null,
+      patient_name_free:  p ? nomPatient(p) : null,
+      medicament_id:      med?.id ?? null,
+      drug_name_free:     med ? `${med.brand} (${med.inn})` : (o.extraits.medicament?.texte ?? null),
+      dosage:             v.dose ? texteDose(v.dose) : null,
+      form:               med?.form ?? null,
+      route:              v.voie ?? null,
+      frequency:          v.frequence?.libelle ?? (v.si_besoin ? "si besoin" : null),
+      indication:         v.indication ?? null,
+      diagnostic:         null,
+      service:            v.service ?? null,
+      chambre:            p?.room ?? null,
+      priorite:           v.priorite ?? "NORMALE",
+      allergie_signalee:  o.type === "allergie" ? (v.allergene ?? null) : null,
+      action:             ACTION_HISTORIQUE[o.type],
+      examen:             v.examen ?? null,
+      notes,
+      nlp_raw_text:       [etat.phrase, ...etat.reponses.map((r) => r.texte)].join(" ⏎ "),
+      nlp_extracted_json: JSON.stringify({ type: o.type, extraits: o.extraits }),
+      nlp_confidence:     approx ? "MEDIUM" : "HIGH",
+      nlp_fields_auto:    JSON.stringify(Object.keys(o.extraits).filter((c) => o.extraits[c].origine === "phrase")),
+      is_validated:       0,
+      is_cancelled:       0,
+      validated_at:       null,
+      source:             "NLP v2",
+      created_at:         maintenant,
+    };
+  });
+}

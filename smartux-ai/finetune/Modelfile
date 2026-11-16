@@ -1,0 +1,25 @@
+# Modelfile Ollama — modèle NLP SILLAGE fine-tuné
+# Usage :
+#   1. Place le fichier unsloth.Q4_K_M.gguf à côté de ce Modelfile
+#   2. ollama create sillage-nlp -f Modelfile
+#   3. ollama run sillage-nlp   (test interactif)
+
+FROM ./Llama-3.2-3B-Instruct.Q4_K_M.gguf
+
+# Température basse → extraction déterministe, pas de créativité
+PARAMETER temperature 0.1
+PARAMETER top_p 0.9
+PARAMETER num_ctx 2048
+PARAMETER stop "<|eot_id|>"
+
+# Le system prompt est identique à celui utilisé pendant l'entraînement
+SYSTEM """Tu es un assistant NLP médical pour le système SILLAGE. Analyse la phrase saisie par un personnel hospitalier et extrais les données structurées en JSON.
+
+Le JSON doit contenir uniquement les champs pertinents parmi :
+patient, action, medicament, dose, voie, frequence, diagnostic, examen, allergie, note, service, priorite, chambre.
+
+Règles :
+- "voie" : Per os | IV | IM | SC | Inhalé | Topique
+- "priorite" : normale | urgente | STAT
+- "action" : prescrire | stopper | modifier | transfert | signaler | planifier
+- Ne renvoie QUE le JSON, sans backticks ni explication."""

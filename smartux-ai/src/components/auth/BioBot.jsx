@@ -2,19 +2,23 @@
 //  BioBot — multi-method authentication gate
 //
 //  Three authentication methods:
-//    1. Biométrie  — webcam + real face recognition (face-api.js)
-//    2. Badge RFID — simulated card tap
-//    3. Mot de passe — username + password (server-side hashed)
+//    1. Biométrie  — webcam + face-api.js ; la caméra calcule un descripteur,
+//                    la comparaison aux visages enrôlés se fait CÔTÉ SERVEUR
+//    2. Badge RFID — lecture de carte simulée (prototype)
+//    3. Mot de passe — identifiant + mot de passe (haché côté serveur)
 //
-//  On success, calls onAuth(staffRecord) to pass the authenticated user
-//  up to the root component.
+//  Chaque méthode obtient un jeton du serveur ; onAuth(staffRecord) remonte
+//  ensuite le soignant authentifié au composant racine.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { DB_STAFF, ACCESS_PERMISSIONS, PERM_LABELS } from "../../database";
 import { ACCENT, ACCENT2, MUTED, GREEN, RED, AMBER, CARD, BORDER } from "../../constants/theme";
-import { loadModels, computeDescriptor, matchDescriptor, MATCH_THRESHOLD } from "../../utils/faceRecognition";
-import { fetchFaceDescriptors, saveFaceDescriptor, deleteFaceDescriptor, authLogin } from "../../api/client";
+import { loadModels, computeDescriptor } from "../../utils/faceRecognition";
+import {
+  fetchFaceDescriptors, saveFaceDescriptor, deleteFaceDescriptor,
+  authLogin, authVisage, authBadge, logout,
+} from "../../api/client";
 import Btn from "../ui/Btn";
 
 // ── Canvas overlay — face detection frame drawn on top of webcam feed ─────────
@@ -83,7 +87,7 @@ function BioBot({ onAuth }) {
 
   // ── Real face-recognition state ─────────────────────────────────────────────
   const [modelStatus,   setModelStatus]   = useState("loading"); // loading | ready | error
-  const [enrolledFaces, setEnrolledFaces] = useState([]);        // [{staff_id, descriptor, ...}]
+  const [enrolledFaces, setEnrolledFaces] = useState([]);        // [{staff_id, employee_number, enrolled_at}] — jamais les gabarits
   const [bioMode,       setBioMode]       = useState("login");   // login | enroll
   const [recogMsg,      setRecogMsg]      = useState("");        // extra feedback under the status pill
 
@@ -94,15 +98,13 @@ function BioBot({ onAuth }) {
   const [enrollPass,  setEnrollPass]  = useState("");
   const [enrollError, setEnrollError] = useState("");
 
-  // Load TF.js models + enrolled descriptors once on mount
+  // Load TF.js models once on mount. La liste des enrôlés n'est accessible
+  // qu'une fois authentifié (mode Enrôlement) ; les gabarits restent sur le serveur.
   useEffect(() => {
     let alive = true;
     loadModels()
       .then(() => alive && setModelStatus("ready"))
       .catch(() => alive && setModelStatus("error"));
-    fetchFaceDescriptors()
-      .then(list => alive && setEnrolledFaces(list))
-      .catch(() => {});
     return () => { alive = false; };
   }, []);
 
@@ -175,8 +177,8 @@ function BioBot({ onAuth }) {
 
   // ── Auth flows ────────────────────────────────────────────────────────────
 
-  // Real face recognition: detect a face in the live video, compute its 128-D
-  // descriptor, and match it against the enrolled-faces database.
+  // Reconnaissance faciale : la caméra calcule le descripteur 128-D du visage,
+  // le serveur le compare aux visages enrôlés et délivre le jeton.
   const runRecognition = useCallback(async () => {
     if (modelStatus !== "ready") return;
     if (camError) {
@@ -193,31 +195,21 @@ function BioBot({ onAuth }) {
         setRecogMsg("Aucun visage détecté — placez-vous face à la caméra, bien éclairé.");
         return;
       }
-      const result = matchDescriptor(probe, enrolledFaces);
-      if (result?.match) {
-        const user = DB_STAFF.find(u => u.staff_id === result.staff_id);
-        if (!user) {
-          setStep("denied");
-          setRecogMsg("Visage reconnu mais employé introuvable dans la base.");
-          return;
-        }
-        setSelectedUser(user);
-        setStep("granted");
-        setRecogMsg(`Correspondance — distance ${result.distance.toFixed(3)} (seuil ${MATCH_THRESHOLD})`);
-        setTimeout(() => onAuth && onAuth(user), 1200);
-      } else {
+      const { user, error } = await authVisage(Array.from(probe));
+      if (error) {
         setStep("denied");
-        setRecogMsg(
-          enrolledFaces.length === 0
-            ? "Aucun visage enrôlé. Passez en mode « Enrôlement » pour ajouter votre visage."
-            : `Visage non reconnu${result ? ` (distance ${result.distance.toFixed(3)} > ${MATCH_THRESHOLD})` : ""}.`
-        );
+        setRecogMsg(`${error} Si vous n'êtes pas encore enrôlé, passez en mode « Enrôlement ».`);
+        return;
       }
+      setSelectedUser(user);
+      setStep("granted");
+      setRecogMsg("Visage reconnu par le serveur.");
+      setTimeout(() => onAuth && onAuth(user), 1200);
     } catch (e) {
       setStep("denied");
       setRecogMsg("Erreur de reconnaissance : " + e.message);
     }
-  }, [modelStatus, camError, enrolledFaces, onAuth]);
+  }, [modelStatus, camError, onAuth]);
 
   // Enrolment: capture the authenticated staff member's face → store descriptor.
   const runEnroll = useCallback(async () => {
@@ -233,11 +225,8 @@ function BioBot({ onAuth }) {
         return;
       }
       const staff = enrollAuthedStaff;
-      await saveFaceDescriptor({
-        staff_id: staff.staff_id,
-        employee_number: staff.employee_number,
-        descriptor,
-      });
+      // Le serveur rattache le visage au soignant authentifié (jeton), pas à un id envoyé
+      await saveFaceDescriptor({ descriptor: Array.from(descriptor) });
       const fresh = await fetchFaceDescriptors();
       setEnrolledFaces(fresh);
       setStep("scanning");
@@ -248,18 +237,14 @@ function BioBot({ onAuth }) {
     }
   }, [modelStatus, enrollAuthedStaff, camError]);
 
-  // Validate identity by password before allowing face enrolment.
-  const handleEnrollAuth = useCallback(() => {
+  // Identité prouvée par mot de passe (vérifié par le serveur) avant tout enrôlement :
+  // un visage ne peut être rattaché qu'au compte de la personne connectée.
+  const handleEnrollAuth = useCallback(async () => {
     setEnrollError("");
-    const login = enrollLogin.trim().toLowerCase();
-    const match = DB_STAFF.find(u =>
-      u.last_name.toLowerCase()       === login ||
-      u.employee_number.toLowerCase() === login ||
-      u.first_name.toLowerCase()      === login
-    );
-    if (!match)                        { setEnrollError("Identifiant inconnu.");      return; }
-    if (match.password !== enrollPass) { setEnrollError("Mot de passe incorrect."); return; }
-    setEnrollAuthedStaff(match);
+    const { user, error } = await authLogin(enrollLogin.trim(), enrollPass);
+    if (error) { setEnrollError(error); return; }
+    setEnrollAuthedStaff(user);
+    setEnrolledFaces(await fetchFaceDescriptors());
     setRecogMsg("");
   }, [enrollLogin, enrollPass]);
 
@@ -271,6 +256,7 @@ function BioBot({ onAuth }) {
 
   // End the current enrolment session (sign the enroller back out).
   const endEnrollSession = useCallback(() => {
+    logout();   // l'enrôlement a ouvert une session : on la referme
     stopCam();
     setEnrollAuthedStaff(null);
     setEnrollLogin(""); setEnrollPass(""); setEnrollError("");
@@ -383,7 +369,7 @@ function BioBot({ onAuth }) {
                 color:      modelStatus === "ready" ? GREEN        : modelStatus === "error" ? RED        : AMBER,
               }}>
                 {modelStatus === "loading" && "Chargement des modèles de reconnaissance faciale…"}
-                {modelStatus === "ready"   && `Modèles prêts · ${enrolledFaces.length} visage(s) enrôlé(s)`}
+                {modelStatus === "ready"   && (enrollAuthedStaff ? `Modèles prêts · ${enrolledFaces.length} visage(s) enrôlé(s)` : "Modèles de reconnaissance prêts")}
                 {modelStatus === "error"   && "Échec du chargement des modèles (/models manquant ?)"}
               </div>
 
@@ -579,11 +565,14 @@ function BioBot({ onAuth }) {
 
               <div style={{ display: "flex", justifyContent: "center", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
                 {step === "idle" && (
-                  <Btn variant="accent" onClick={() => {
-                    const user = DB_STAFF.find(u => u.biometric_enrolled) || DB_STAFF[0];
-                    setSelectedUser(user);
+                  <Btn variant="accent" onClick={async () => {
+                    // Badge simulé : le serveur délivre le jeton du porteur de la carte
+                    const carte = DB_STAFF.find(u => u.biometric_enrolled) || DB_STAFF[0];
                     setStep("verifying");
-                    setTimeout(() => { setStep("granted"); setTimeout(() => onAuth && onAuth(user), 900); }, 1800);
+                    const { user, error } = await authBadge(carte.staff_id);
+                    if (error) { setStep("denied"); setRecogMsg(error); return; }
+                    setSelectedUser(user);
+                    setTimeout(() => { setStep("granted"); setTimeout(() => onAuth && onAuth(user), 900); }, 900);
                   }}>
                     Simuler lecture badge
                   </Btn>
@@ -658,11 +647,6 @@ function BioBot({ onAuth }) {
                         Se connecter
                       </Btn>
                     )}
-
-                    {/* Demo hint */}
-                    <div style={{ fontSize: 11, color: MUTED, textAlign: "center", borderTop: "1px solid #E5E7EB", paddingTop: 10 }}>
-                      Compte admin : identifiant <strong>admin</strong> · mot de passe <strong>admin</strong>
-                    </div>
                   </div>
                 </div>
               ) : (
@@ -720,7 +704,7 @@ function BioBot({ onAuth }) {
               </div>
 
               <div style={{ marginTop: 10, fontSize: 11, color: "#065F46", opacity: 0.7 }}>
-                Log AUD enregistré · Session SILLAGE activée · staff_access_log ↩
+                Session SILLAGE activée
               </div>
             </div>
           )}
