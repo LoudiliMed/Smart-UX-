@@ -43,6 +43,8 @@ Note : le disque du plan gratuit est éphémère — la base SQLite (prescriptio
 
 ## Prérequis
 
+> **Guide d'installation pas à pas** (prérequis, configuration, vérification, dépannage) : [INSTALLATION.md](INSTALLATION.md)
+
 - [Node.js](https://nodejs.org/) v22
 - [Ollama](https://ollama.com/download) avec le modèle Ministral 3 8B (~6 Go ; une carte graphique de 8 Go est conseillée) :
   ```bash
