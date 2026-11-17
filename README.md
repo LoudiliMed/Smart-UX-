@@ -4,9 +4,125 @@
 
 SmartUX-AI est un prototype explorant des interfaces augmentées par l'IA pour **SILLAGE**, le système d'information hospitalier utilisé dans les établissements de santé français. Il adresse trois défis HCI :
 
-1. **Saisie en langage naturel** — remplacer les formulaires par du texte libre médical traité par un bot NLP (Groq — modèle Llama 3.3 70B).
-2. **Contrôle d'accès sécurisé** — authentification multi-méthodes (biométrie, badge RFID, mot de passe) liée à une base de personnel réelle.
-3. **Gestion des actes et ordres** — suivi des prescriptions avec délais impartis, niveaux d'urgence et historique.
+1. **Saisie en langage naturel** — remplacer les formulaires par du texte libre médical. Principe : *le LLM extrait, le code décide*. Un modèle local (Ministral 3 8B via Ollama) découpe la phrase en ordres ; du code déterministe et testé normalise, contrôle (allergies, interactions, doses, dosages commercialisés) et ne pose que les questions nécessaires.
+2. **Contrôle d'accès sécurisé** — authentification multi-méthodes (reconnaissance faciale, badge RFID, mot de passe), jetons JWT, droits par niveau d'accès appliqués côté serveur.
+3. **Gestion des actes et ordres** — suivi des prescriptions, ordonnances et demandes d'actes au format PDF.
+4. **Doctor AI** — assistant clinique qui répond sur l'ensemble des patients en citant ses sources, réponses vérifiées par le serveur.
+
+---
+
+## Nouveautés de la v2 (merge « smart UX push de gab »)
+
+Cette version remplace le moteur de saisie v1 et ajoute une IA locale vérifiable. Elle renforce aussi la sécurité. Tout le travail déjà présent sur `main` est conservé : adaptateurs SIH (local, FHIR), déploiement Render, base SQL, panneaux Dossier et Paramètres, préférences d'affichage.
+
+> **Installer la nouvelle version :** [INSTALLATION.md](INSTALLATION.md) donne les prérequis, l'installation d'Ollama et de Ministral, la configuration et le dépannage.
+
+### En un coup d'œil
+
+| | v1 (avant) | v2 (ce merge) |
+|---|---|---|
+| Modèle de langage | Groq dans le cloud, ou `sillage-nlp` (Llama 3.2 3B fine-tuné) | **Ministral 3 8B en local** via Ollama ; Groq reste possible pour les machines sans carte graphique |
+| Saisie en langage naturel | Un seul ordre par phrase, JSON réparé à la main, questions fixes en cases à cocher | **Plusieurs ordres par phrase**, sortie garantie par un schéma, questions **seulement si une information manque** |
+| Contrôles | Interactions recherchées par le LLM | Moteur **déterministe** : allergies, interactions, dose maximale, dosage commercialisé, médicament hors livret |
+| Résultat | Liste de champs | **Ordonnance rédigée**, nom du principe actif en premier |
+| Doctor AI | Patient affiché uniquement, réponses non vérifiées | **Tous les patients** (selon les droits), **sources citées et vérifiées** par le serveur |
+| PDF | Un PDF par prescription | **Une ordonnance** (médicaments) et **une demande d'examens et d'actes**, au format médical |
+| Connexion | Comparaison des visages et des mots de passe dans le navigateur, données dans le `localStorage` | Tout est **décidé côté serveur**, jetons JWT, aucune donnée patient dans le navigateur |
+
+### 1. Write out : saisie en langage naturel refaite
+
+Principe : **le LLM extrait, le code décide**. Le modèle se contente de découper la phrase et d'en recopier des extraits mot pour mot. Tout le reste est fait par du code testé, dans `src/nlp/`.
+
+| Étape | Fichier | Rôle |
+|---|---|---|
+| Filtre d'intention | `filtre.js` | Reconnaît une salutation, une question ou une demande sans détail (« je veux faire une prescription ») et y répond par un guidage. Le cas v1 où « Veux » devenait un patient est corrigé. |
+| Extraction | `schema.js` (appelé par `server/nlp/extraction.js`) | Ministral reçoit un schéma JSON imposé et 7 exemples, à température 0. Une phrase peut contenir plusieurs ordres : prescrire, arrêter, modifier, examen, transfert, allergie. |
+| Ancrage | `pipeline.js`, `texte.js` | Une valeur introuvable dans la phrase (exacte, à une faute près, ou équivalente) est **rejetée** : le modèle ne peut rien inventer. |
+| Normalisation | `normalisation.js` | Lit la dose, la fréquence, la durée, la voie, le début, la priorité, le côté et le service. La durée peut être en jours, semaines, mois ou heures. |
+| Référentiel | `resolution.js`, `referentiel.js` | Retrouve le patient (homonymes → question) et le médicament (fautes tolérées, forme choisie selon la voie, médicament hors livret trouvé dans la base nationale). |
+| Complétude | `completude.js` | Vérifie les champs obligatoires de chaque ordre. Un traitement « si besoin » n'a pas de durée obligatoire ; un examen d'un membre doit préciser le côté. |
+| Contrôles | `completude.js`, `src/ai/interactions.js` | Allergies (par classe), interactions (y compris entre deux médicaments de la même phrase), dose maximale sur 24 h selon le poids, dosage inexistant, voie inhabituelle, médicament hors livret. |
+| Questions | `questions.js` | Les informations manquantes sont regroupées en 0 à 2 questions. On répond en texte libre ; des boutons ne sont proposés que si la liste est complète (côté, voies, homonymes, dosages commercialisés). |
+| Rédaction | `redaction.js` | Les ordres sont rédigés comme sur une ordonnance, avec les éléments manquants signalés dans le texte. |
+| Validation | `POST /api/nlp/v2/valider` | Le serveur **recalcule tout** avant d'enregistrer : 409 si l'ordonnance est incomplète ou si une alerte critique n'a pas été confirmée. Prescrire exige le niveau d'accès 4. |
+
+L'**analyse IA du dossier** de la v1 est conservée (`/api/nlp/v2/analyse-ia`). Elle tourne en arrière-plan, avec des patients pseudonymisés, en complément non bloquant des règles.
+
+### 2. Base publique des médicaments (nouveau)
+
+`npm run bdpm` télécharge la Base de données publique des médicaments (ANSM, Licence Ouverte Etalab 2.0) et en tire un référentiel local d'environ 13 500 spécialités, dans `data/bdpm/` (non versionné).
+
+Il permet de :
+- reconnaître un médicament absent du livret ;
+- signaler un dosage qui n'est pas commercialisé ;
+- proposer les dosages qui existent.
+
+Sans ce fichier, l'application fonctionne avec le seul livret de l'établissement.
+
+### 3. Doctor AI : local, complet, vérifié
+
+- **Contexte complet** : à chaque question, le serveur construit le dossier de **tous les patients** (`src/ai/dossier.js`) : observations, constantes, imagerie, prescriptions, avec les noms des prescripteurs. Il est filtré selon le niveau d'accès : le niveau 1 ne voit que l'identité, le niveau 2 ne voit pas l'imagerie.
+- **Sources citées** : chaque information porte un identifiant (`[P1]`, `[OBS-3]`, `[RX-12]`…). Dans l'interface, ces identifiants sont cliquables et affichent l'extrait d'origine.
+- **Vérification par le serveur** (`src/ai/verification.js`) : les sources citées doivent exister. Les chiffres et dates doivent figurer dans ces sources ; les écarts, sommes et durées écoulées sont recalculés. Ce qui n'est pas confirmé est affiché dans un encadré **« À vérifier »**.
+- **Confidentialité** : en local, les noms restent sur la machine. Avec Groq, les identités sont pseudonymisées (`H-{id}`).
+- **Interface** : réponse affichée au fur et à mesure (SSE), suggestions de questions, bouton « Nouvelle conversation », historique conservé quand on change de patient.
+
+### 4. Documents PDF
+
+Les prescriptions validées en même temps sont regroupées en **deux documents au plus** (`src/utils/pdf.js`) :
+- une **ordonnance** pour les médicaments ;
+- une **demande d'examens et d'actes**.
+
+Chaque document comporte un en-tête, un encadré patient avec ses allergies, des lignes numérotées, une signature et la mention « prototype, patients fictifs ». Ils sont disponibles depuis Write out et depuis l'onglet Actes & Ordres. Les mentions inutiles de la v1 (confiance NLP, phrase d'origine) ont disparu.
+
+### 5. Sécurité
+
+- **Jetons** : jeton d'accès JWT de 15 min, renouvelé sans intervention grâce à un cookie httpOnly de 7 jours. Ce cookie est haché en base et change à chaque renouvellement. **Toutes les routes `/api` sont protégées.**
+- **Mots de passe** : hachés en scrypt et comparés en temps constant. L'indice « admin/admin » n'est plus affiché à l'écran.
+- **Reconnaissance faciale** : le navigateur calcule l'empreinte du visage, mais **la comparaison se fait sur le serveur** (`/api/auth/visage`) et les empreintes enregistrées ne lui sont jamais renvoyées. On ne peut enregistrer que **son propre visage** (l'administrateur peut tout gérer).
+- **Prescriptions** : le prescripteur est pris dans le jeton, plus dans la requête. La modification n'accepte qu'une liste fermée de champs.
+- **Navigateur** : plus de prescriptions ni d'empreintes de visage dans le `localStorage`. Le badge simulé peut être désactivé (`BADGE_SIMULE=0`).
+- Déconnexion automatique après 15 min d'inactivité.
+
+### 6. Ce qui a été retiré
+
+| Retiré | Remplacé par |
+|---|---|
+| `src/components/nlp/NLPBot.jsx` | `src/components/nlp/WriteOut.jsx` |
+| `src/components/alerts/AlertSystem.jsx` (interactions vérifiées par le LLM) | `src/ai/interactions.js` (moteur local) et contrôles de `src/nlp/completude.js` |
+| `src/utils/nlp.js` (`autoCorrect`, `parseDelay`…) | Pipeline `src/nlp/` |
+| Routes `POST /api/claude` et `/api/claude-stream` | `/api/nlp/v2`, `/api/nlp/v2/analyse-ia`, `/api/nlp/v2/valider`, `/api/doctor-ai` |
+| `parseWithClaude`, `callAIChat` (`src/api/client.js`) | `analyserNLP`, `analyseIA`, `validerNLP` |
+| Dépendance `bcryptjs` | `crypto.scrypt` (intégré à Node) |
+
+Le dossier `finetune/` (modèle `sillage-nlp`) est **conservé comme historique**.
+
+### 7. À faire en récupérant cette version
+
+1. **Le modèle par défaut est désormais Ollama**, et non plus Groq.
+   - **En local avec une carte graphique** : lancer `ollama pull ministral-3:8b` une fois (environ 6 Go).
+   - **Pour rester sur Groq** : ajouter `LLM_BACKEND=groq` dans votre `.env`. La seule `GROQ_API_KEY` ne suffit plus.
+2. **Render** : `render.yaml` définit désormais `LLM_BACKEND=groq`, `JWT_SECRET` (généré automatiquement) et `NODE_ENV=production`. Si le service n'a pas été créé à partir du Blueprint, ajoutez ces variables à la main dans le tableau de bord Render.
+3. **Nouvelles variables** (toutes décrites dans `.env.example`) : `LLM_BACKEND`, `LLM_MODEL`, `OLLAMA_URL`, `LLM_NUM_CTX`, `JWT_SECRET`, `CORS_ORIGIN`, `BADGE_SIMULE`.
+4. **Base des médicaments** : lancer `npm run bdpm` (recommandé).
+5. **Code en cours** sur `BioBot.jsx`, `src/api/client.js` ou `server.js` : ces fichiers changent beaucoup avec la nouvelle connexion. Pensez à rebaser votre travail.
+6. **Ancienne base SQLite** : les colonnes ajoutées à `prescriptions` (`fois_par_jour`, `nb_jours`, `echeance`, `indication_clinique`, `urgence`, `prescripteur_id`) sont créées automatiquement au démarrage.
+
+### 8. Tests et évaluation
+
+| | Contenu | Résultat |
+|---|---|---|
+| `npm test` | 90 tests unitaires (pipeline, contrôles, Doctor AI, interactions, interface du chat) | **90/90** |
+| `node server/nlp/evaluation.js` | 35 phrases de prescription, avec le modèle | **35/35** en local, environ 3,4 s par phrase |
+| `node server/doctor/evaluation-doctor.js` | 14 questions Doctor AI, dont 4 pièges (patient inexistant, information absente…) | **13/14**, pièges **4/4** ; l'erreur restante est bien signalée « À vérifier » |
+
+### Limites connues
+
+- **Groq, offre gratuite** : environ 8 000 jetons par minute. Sur la démo en ligne, des requêtes très rapprochées peuvent être refusées quelques secondes.
+- **Plus de mode démo sans clé** : en ligne, il faut une `GROQ_API_KEY`.
+- **jsPDF** est encore chargé depuis un CDN, donc l'export PDF demande une connexion.
+- **Sans carte graphique**, Ministral fonctionne mais lentement : préférer Groq, avec des données fictives uniquement.
+- Les libellés des questions et les doses maximales sont à **faire valider par un clinicien**.
 
 ---
 
@@ -16,7 +132,7 @@ Application déployée sur Render (plan gratuit) : **https://smartux-ai.onrender
 
 > Le plan gratuit met le service en veille après 15 min d'inactivité : le premier chargement peut prendre **~50 secondes** (réveil du serveur). Les chargements suivants sont instantanés.
 
-Sans clé `GROQ_API_KEY` configurée sur le serveur, l'IA fonctionne en **mode démo** (réponses simulées, `GET /api/health` renvoie `demo: true`).
+En ligne, il n'y a pas d'Ollama : le serveur utilise Groq (`LLM_BACKEND=groq`, clé `GROQ_API_KEY`). Données **fictives uniquement** dans ce mode ; Doctor AI y pseudonymise les identités. `GET /api/health` indique le moteur utilisé.
 
 Identifiants de test (écran « Mot de passe ») :
 
@@ -33,7 +149,7 @@ Un seul Web Service gratuit sert à la fois l'API Express et le build React (`re
 1. Pousser le dépôt sur GitHub.
 2. Sur [dashboard.render.com](https://dashboard.render.com) : **New > Blueprint**.
 3. Sélectionner le dépôt : Render lit `render.yaml` (`rootDir: smartux-ai`, build `npm install && npm run build`, start `node server.js`).
-4. Renseigner la variable `GROQ_API_KEY` (clé `gsk_...` de [console.groq.com](https://console.groq.com)) — facultatif : sans elle, le mode démo s'active.
+4. Renseigner la variable `GROQ_API_KEY` (clé `gsk_...` de [console.groq.com](https://console.groq.com)) : sans elle, le Write out et Doctor AI sont indisponibles. `JWT_SECRET` est généré par le Blueprint.
 5. Lancer le déploiement, puis ouvrir l'URL `https://<nom>.onrender.com`.
 
 Note : le disque du plan gratuit est éphémère — la base SQLite (prescriptions) est réinitialisée à chaque redéploiement ou réveil.
@@ -42,8 +158,14 @@ Note : le disque du plan gratuit est éphémère — la base SQLite (prescriptio
 
 ## Prérequis
 
-- [Node.js](https://nodejs.org/) v18 ou supérieur
-- Un compte [Groq](https://console.groq.com) (gratuit) pour obtenir une clé API (facultatif : sans clé, le serveur démarre en mode démo avec des réponses IA simulées)
+> **Guide d'installation pas à pas** (prérequis, configuration, vérification, dépannage) : [INSTALLATION.md](INSTALLATION.md)
+
+- [Node.js](https://nodejs.org/) v22
+- [Ollama](https://ollama.com/download) avec le modèle Ministral 3 8B (~6 Go ; une carte graphique de 8 Go est conseillée) :
+  ```bash
+  ollama pull ministral-3:8b
+  ```
+- *Ou*, sans GPU : un compte [Groq](https://console.groq.com) (gratuit), avec des données fictives uniquement
 
 ---
 
@@ -62,21 +184,23 @@ cd Smart-UX-/smartux-ai
 npm install
 ```
 
-### 3. Configurer la clé API Groq
+### 3. Configurer l'environnement
 
 ```bash
 cp .env.example .env
 ```
 
-Ouvrir `.env` et renseigner votre clé :
-
-```
-GROQ_API_KEY=votre_cle_groq_ici
-```
-
-Pour obtenir une clé : [console.groq.com](https://console.groq.com) → **API Keys** → **Create API Key**.
+Par défaut (`LLM_BACKEND=ollama`), rien d'autre n'est à renseigner : le modèle tourne en local et les données ne quittent pas la machine. Pour utiliser Groq à la place : `LLM_BACKEND=groq` et `GROQ_API_KEY=gsk_...` ([console.groq.com](https://console.groq.com) → **API Keys**). Toutes les variables sont décrites dans `.env.example`.
 
 > Le fichier `.env` est ignoré par git et ne sera jamais publié.
+
+### 3 bis. (Recommandé) Construire la base publique des médicaments
+
+```bash
+npm run bdpm
+```
+
+Télécharge la [Base de données publique des médicaments](https://base-donnees-publique.medicaments.gouv.fr) (ANSM / ministère de la Santé, Licence Ouverte) et en construit un référentiel local de ~13 500 spécialités commercialisées (`data/bdpm/`, non versionné). Il permet de reconnaître les médicaments hors livret, d'alerter sur un dosage qui n'existe pas et de proposer les dosages commercialisés. Sans lui, seul le livret de `src/database.js` est utilisé.
 
 ### 4. Lancer l'application
 
@@ -92,11 +216,14 @@ npm start
 
 Ouvrir [http://localhost:3000](http://localhost:3000) dans le navigateur. Le champ `"proxy"` de `smartux-ai/package.json` relaie les appels `/api/*` vers le backend (port 3001) : pas de problème CORS, et le front utilise des URLs relatives.
 
-Le flux NLP passe entièrement par le serveur local :
+Le flux NLP passe entièrement par le serveur, qui garde le prompt et les contrôles :
 
 ```
-React (port 3000) → POST /api/claude (port 3001) → API Groq → modele `GROQ_MODEL` (defaut openai/gpt-oss-120b)
+React (port 3000) → POST /api/nlp/v2 (port 3001) → Ollama (ministral-3:8b, local)  ← ou Groq si LLM_BACKEND=groq
+                                                 → règles : normalisation, référentiel, complétude, alertes
 ```
+
+La toute première requête prend 10 à 15 s (chargement du modèle en mémoire) ; ensuite l'extraction répond en ~2 s.
 
 ---
 
@@ -106,9 +233,11 @@ L'application démarre sur un écran d'authentification avec trois méthodes dis
 
 | Méthode | Fonctionnement |
 |---------|----------------|
-| Reconnaissance faciale | Simule un scan biométrique (caméra décorative) |
-| Badge RFID | Simule un scan de badge — accès en 1 clic |
-| Mot de passe | Saisie identifiant + mot de passe, validé contre `DB_STAFF` |
+| Reconnaissance faciale | face-api.js calcule un descripteur du visage dans le navigateur ; **la comparaison aux visages enrôlés se fait sur le serveur** (les gabarits ne quittent jamais le serveur). Enrôlement après authentification par mot de passe, pour son propre visage uniquement. |
+| Badge RFID | Lecture de badge simulée (prototype, sans lecteur) — désactivable avec `BADGE_SIMULE=0` |
+| Mot de passe | Identifiant + mot de passe, vérifiés côté serveur (haché en scrypt) |
+
+Chaque méthode délivre un jeton JWT (15 min, renouvelé en silence grâce à un cookie httpOnly de 7 jours). Toutes les routes `/api` sont protégées, et le contenu envoyé aux modèles est filtré selon le niveau d'accès. Déconnexion automatique après 15 min d'inactivité.
 
 ### Comptes disponibles
 
@@ -132,23 +261,25 @@ L'application démarre sur un écran d'authentification avec trois méthodes dis
 
 L'onglet principal permet de saisir une instruction médicale en français libre.
 
-**Exemples de phrases :**
+**Exemples de phrases** — plusieurs ordres peuvent tenir dans une seule phrase :
 
 ```
-Prescrire 500mg de Doliprane per os toutes les 6h pour le patient Dupont
-Injecter 4000UI de Lovenox en SC pour Morin — indication TVP
-Radiographie thoracique en urgence pour le patient Hakimi chambre 201
-Mme Lefevre signale une allergie à la pénicilline — mettre en dossier urgent
-Transfert du patient Tremblay de cardiologie vers réanimation, priorité haute
+Pour Mme Nguyen : Doliprane 1g et Advil 400mg trois fois par jour pendant 5 jours, et Mopral 20mg le matin
+Pour M. Dupont : arrêter le Lasilix, Triatec 5mg le matin pendant 30 jours et radio thoracique de contrôle
+Lovenox et Kardégic pour M. Tremblay pendant 10 jours
+Transfert de M. Tremblay en réanimation, priorité haute
 ```
 
-Le bot applique automatiquement des corrections orthographiques médicales, envoie le texte à l'API Groq, extrait un JSON structuré (`patient`, `medicament`, `dose`, `voie`, `frequence`, `diagnostic`, `service`, `priorite`, `chambre`, `allergie`, `action`, `examen`), puis pose trois questions obligatoires avant d'autoriser l'enregistrement :
+**Principe : le LLM extrait, le code décide** (`src/nlp/`) :
 
-1. **Délai** — quand administrer l'acte (ex : `2h`, `24h`, `3 jours`, `aucun`)
-2. **Fréquence** — combien de fois par jour (ex : `1`, `2`, `3`)
-3. **Durée** — pour combien de jours (ex : `7`, `14`, `2 semaines`)
+1. **Filtre d'intention** — une salutation, une question (« quelle est la dose max… ? », renvoyée vers Doctor AI) ou une demande sans détail (« je veux faire une prescription ») reçoit une réponse adaptée ; aucune ligne n'est fabriquée.
+2. **Extraction** — le modèle découpe la phrase en ordres (prescrire, arrêter, modifier, examen, transfert, allergie) sous contrainte de schéma JSON et ne recopie que des extraits de la phrase.
+3. **Ancrage** — toute valeur absente de la phrase est rejetée : le modèle ne peut pas inventer une dose.
+4. **Normalisation et référentiel** — « 1g » → 1000 mg, « toutes les 6h » → 4 prises/jour ; patient retrouvé (homonymes signalés), médicament résolu dans la bonne forme selon la voie (« paracétamol en IV » → Perfalgan).
+5. **Complétude** — seules les informations manquantes sont demandées, regroupées (au plus une ou deux questions). Réponses libres : des boutons ne sont proposés que lorsque la liste est exhaustive (voies possibles, côté, homonymes, dosages commercialisés).
+6. **Ordonnance** — chaque ordre est rédigé comme un prescripteur l'écrirait (DCI en premier), puis validé par le médecin ; le serveur recalcule tout avant d'enregistrer.
 
-Une fois les trois réponses fournies, les boutons **Enregistrer dans SILLAGE** et **Exporter PDF** apparaissent.
+Banc d'évaluation : `node server/nlp/evaluation.js` (35 phrases annotées, autre modèle : `--modele qwen3.5:4b`).
 
 **Autocomplete** : suggestions en cours de frappe depuis la base de données (noms de patients, médicaments, gabarits de phrases). Navigation clavier : Tab pour accepter, ↑↓ pour l'historique, Entrée pour soumettre.
 
@@ -156,7 +287,12 @@ Une fois les trois réponses fournies, les boutons **Enregistrer dans SILLAGE** 
 
 ### Système d'alertes
 
-Dès qu'un médicament est saisi pour un patient sélectionné, l'IA vérifie automatiquement les conflits d'allergies, interactions médicamenteuses et contre-indications. Les alertes sont classées **CRITIQUE** / **MODÉRÉ** / **FAIBLE**. Les alertes CRITIQUE nécessitent un accusé de réception explicite avant de pouvoir continuer.
+Deux étages, sur l'ordonnance entière :
+
+- **Règles déterministes** (bloquantes si CRITIQUE) : allergies (y compris par classe, ex. pénicilline), interactions (`src/ai/interactions.js`, 18 groupes, 22 règles ANSM), y compris entre médicaments de la même phrase, dose maximale journalière, dosage commercialisé inexistant, médicament hors livret, doublon avec un traitement en cours.
+- **Analyse IA du dossier** (non bloquante, étiquetée) : le modèle relit le dossier pour signaler ce que les règles ne voient pas (grossesse, terrain, notes cliniques).
+
+Une alerte CRITIQUE exige une confirmation explicite du prescripteur avant l'enregistrement.
 
 ### Actes & Ordres
 
@@ -171,7 +307,7 @@ Vue Kanban de toutes les prescriptions enregistrées, réparties en quatre secti
 | ↳ Délai dépassé | Rouge | Traité après l'échéance |
 | ↳ Dans les délais | Vert | Traité avant l'échéance |
 
-Chaque carte affiche le délai restant en temps réel et les actions **Valider** / **Annuler** / **Exporter PDF**.
+Chaque carte affiche le délai restant en temps réel et les actions **Valider** / **Annuler**. L'export PDF produit, pour toute la prescription, une **ordonnance** (médicaments) et/ou une **demande d'examens et d'actes**, au format médical (prescripteur, patient et allergies, lignes numérotées, signature).
 
 ### Sous-onglets
 
@@ -186,7 +322,11 @@ Chaque carte affiche le délai restant en temps réel et les actions **Valider**
 
 Bouton **Doctor AI** dans la barre de navigation → tiroir latéral droit (streaming SSE).
 
-Le chatbot a accès au contexte complet de tous les patients. Le niveau de détail des réponses s'adapte au rôle de l'utilisateur connecté :
+À chaque question, le serveur donne au modèle le **dossier complet de tous les patients** (identité, allergies, toutes les notes, constantes, imagerie, prescriptions), filtré selon les droits de l'utilisateur. Chaque information citée porte sa source (`[OBS-3]`, `[CST-12]`…), affichée en pastille cliquable. **Le serveur vérifie** que chaque chiffre de la réponse figure bien dans la source citée : ce qui n'est pas confirmé est signalé « À vérifier ». Une information absente du dossier est déclarée « non renseignée », jamais devinée.
+
+Banc d'évaluation : `node server/doctor/evaluation-doctor.js` (14 questions dont 4 pièges).
+
+Le niveau de détail des réponses s'adapte au rôle de l'utilisateur connecté :
 
 | Niveau | Rôles | Contenu |
 |--------|-------|---------|
@@ -202,85 +342,80 @@ Le chatbot a accès au contexte complet de tous les patients. Le niveau de déta
 ### Structure du projet
 
 ```
-UX/
+Smart-UX-/
 ├── README.md                      — Ce fichier
+├── render.yaml                    — Blueprint Render (déploiement)
 ├── sillage_database.sql           — Schéma SQL complet (SQLite/PostgreSQL)
 └── smartux-ai/
-    ├── server.js                  — Backend Express — proxy Groq + SQLite REST
-    ├── sillage.db                 — Base SQLite (créée automatiquement)
-    ├── .env                       — Clé API Groq (non committé)
-    ├── .env.example               — Modèle à copier
+    ├── server.js                  — Backend Express — auth JWT, SQLite REST, routes IA
+    ├── .env.example               — Toutes les variables d'environnement, commentées
+    ├── server/
+    │   ├── nlp/extraction.js      — Appels au modèle (Ollama ou Groq), contexte commun
+    │   ├── nlp/evaluation.js      — Banc du Write out (35 phrases annotées)
+    │   ├── doctor/evaluation-doctor.js — Banc de Doctor AI (14 questions dont 4 pièges)
+    │   ├── referentiel/construire-bdpm.js — Construction du référentiel (npm run bdpm)
+    │   └── adapters/              — Adaptateur SIH : local (database.js) ou FHIR R4
+    ├── finetune/                  — Extracteur v1 fine-tuné (Llama 3.2 3B, QLoRA) — historique
+    ├── data/bdpm/                 — Base publique des médicaments (générée, non versionnée)
     ├── src/
     │   ├── SmartUX_AI_Bots.jsx    — Composant racine — auth gate + layout + état partagé
     │   ├── database.js            — Données statiques (patients, staff, médicaments…)
-    │   ├── App.js                 — Point d'entrée React
-    │   │
-    │   ├── constants/
-    │   │   └── theme.js           — Palette de couleurs partagée (ACCENT, RED, GREEN…)
-    │   │
-    │   ├── utils/
-    │   │   ├── nlp.js             — Fonctions NLP pures et testables (autoCorrect, mapNLPToPrescription…)
-    │   │   └── pdf.js             — Export PDF jsPDF (lazy-load depuis CDN)
-    │   │
-    │   ├── api/
-    │   │   └── client.js          — Toutes les requêtes HTTP (fetchPrescriptions, callAIChat…)
-    │   │
+    │   ├── nlp/                   — Write out : le LLM extrait, le code décide
+    │   │   ├── schema.js          — Schéma JSON et prompt d'extraction
+    │   │   ├── filtre.js          — Intention : ordres, demande sans détail, question, hors sujet
+    │   │   ├── pipeline.js        — Ancrage, analyse, réponses aux questions, lignes en base
+    │   │   ├── normalisation.js   — Doses, fréquences, durées, voies…
+    │   │   ├── resolution.js      — Patients (homonymes) et médicaments (forme selon la voie)
+    │   │   ├── referentiel.js     — Base publique des médicaments (dosages, hors livret)
+    │   │   ├── completude.js      — Champs obligatoires et contrôles de sécurité
+    │   │   ├── questions.js       — Questions regroupées
+    │   │   └── redaction.js       — Ordres rédigés en langage de prescription
     │   ├── ai/
-    │   │   └── prompts.js         — Prompts système et constructeurs de contexte patient
-    │   │
+    │   │   ├── interactions.js    — Moteur d'interactions déterministe (règles ANSM)
+    │   │   ├── prompts.js         — Prompts système (Doctor AI, analyse IA)
+    │   │   ├── dossier.js         — Dossier complet sourcé, filtré par les droits
+    │   │   └── verification.js    — Vérification des réponses de Doctor AI
+    │   ├── api/client.js          — Requêtes HTTP authentifiées (renouvellement du jeton)
+    │   ├── utils/
+    │   │   ├── pdf.js             — Ordonnance et demande d'actes (jsPDF)
+    │   │   └── faceRecognition.js — face-api.js : descripteur du visage
     │   ├── components/
-    │   │   ├── ui/                — Atomes réutilisables
-    │   │   │   ├── Badge.jsx
-    │   │   │   ├── Btn.jsx
-    │   │   │   ├── Icon.jsx
-    │   │   │   ├── LiveClock.jsx
-    │   │   │   └── AutocompleteInput.jsx   — Avec saisie vocale (Web Speech API)
-    │   │   │
-    │   │   ├── auth/
-    │   │   │   └── BioBot.jsx     — Authentification biométrique / RFID / mot de passe
-    │   │   │
-    │   │   ├── alerts/
-    │   │   │   └── AlertSystem.jsx  — Vérification interactions médicamenteuses (debounced IA)
-    │   │   │
-    │   │   ├── chat/
-    │   │   │   └── ChatPanel.jsx  — Tiroir Doctor AI — streaming SSE
-    │   │   │
-    │   │   ├── nlp/
-    │   │   │   └── NLPBot.jsx     — Saisie NLP + dialogue multi-étapes (délai / fréquence / durée)
-    │   │   │
-    │   │   ├── rx/
-    │   │   │   └── RxTab.jsx      — Actes & Ordres — vue Kanban avec sections par urgence
-    │   │   │
-    │   │   └── panels/
-    │   │       ├── DossierPanel.jsx       — Accordéon patients — allergies + prescriptions
-    │   │       ├── ImageriePanel.jsx      — Examens d'imagerie filtrables par statut
-    │   │       ├── ObservationsPanel.jsx  — Notes cliniques + constantes vitales
-    │   │       └── ParametresPanel.jsx    — Profil, permissions, préférences d'affichage
-    │   │
-    │   └── __tests__/
-    │       ├── AlertSystem.test.js
-    │       ├── ChatPanel.test.js
-    │       ├── buildDossierContext.test.js
-    │       └── callClaudeChat.test.js
-    └── public/
+    │   │   ├── auth/BioBot.jsx    — Visage / badge / mot de passe
+    │   │   ├── nlp/WriteOut.jsx   — Saisie, ordonnance, questions, validation
+    │   │   ├── chat/ChatPanel.jsx — Doctor AI : streaming, sources, « à vérifier »
+    │   │   ├── rx/RxTab.jsx       — Actes & Ordres
+    │   │   ├── panels/            — Dossier, Observations, Imagerie, Paramètres
+    │   │   └── ui/                — Atomes réutilisables (AutocompleteInput avec dictée…)
+    │   └── __tests__/             — nlpV2, doctorAI, interactions, ChatPanel, buildDossierContext
+    └── public/                    — dont models/ (poids face-api.js)
 ```
 
 ### Deux processus requis
 
 | Processus | Port | Rôle |
 |-----------|------|------|
-| `server.js` (Express) | 3001 | Proxy vers l'API Groq, persistance SQLite |
+| `server.js` (Express) | 3001 | API authentifiée, modèle de langage (Ollama ou Groq), persistance SQLite |
 | `src/` (React CRA) | 3000 | Interface utilisateur complète |
 
 ### API Backend
 
 | Méthode | Route | Description |
 |---------|-------|-------------|
-| GET | `/api/prescriptions` | Récupérer toutes les prescriptions |
-| POST | `/api/prescriptions` | Créer une prescription |
-| PATCH | `/api/prescriptions/:id` | Mettre à jour une prescription |
-| POST | `/api/claude` | Proxy Groq — réponse JSON (NLP + alertes) |
-| POST | `/api/claude-stream` | Proxy Groq — SSE streaming (Doctor AI) |
+| POST | `/api/auth` | Connexion par mot de passe → jeton JWT + cookie de renouvellement |
+| POST | `/api/auth/visage` | Connexion par visage (comparaison côté serveur) |
+| POST | `/api/login/simulate` | Badge simulé (prototype, désactivable : `BADGE_SIMULE=0`) |
+| POST | `/api/refresh` · `/api/logout` | Renouvellement du jeton · déconnexion |
+| GET · POST · DELETE | `/api/faces` | Enrôlement facial (son propre visage, ou admin) — jamais les gabarits |
+| GET · POST | `/api/prescriptions` | Lister · créer (le prescripteur vient du jeton) |
+| PATCH | `/api/prescriptions/:id` | Valider, annuler… (liste blanche de champs) |
+| POST | `/api/nlp/v2` | Write out : nouvelle phrase ou réponse à une question |
+| POST | `/api/nlp/v2/analyse-ia` | Analyse IA du dossier pour l'ordonnance en cours |
+| POST | `/api/nlp/v2/valider` | Validation : tout est recalculé, puis enregistré |
+| POST | `/api/doctor-ai` | Doctor AI — SSE, sources et vérification en fin de flux |
+| GET | `/api/patients`… · `/api/medicaments` | Adaptateur SIH (local ou FHIR R4) |
+| GET | `/api/health` | Sonde (moteur et modèle de langage) — publique |
+
+Toutes les routes, sauf l'authentification et `/api/health`, exigent un jeton.
 
 ### Données statiques — `src/database.js`
 
@@ -289,7 +424,7 @@ Toutes les données de démonstration sont des tableaux JavaScript statiques exp
 | Export | Contenu |
 |--------|---------|
 | `DB_PATIENTS` | 6 patients (IPP, nom, naissance, groupe sanguin, chambre, service) |
-| `DB_STAFF` | 16 membres du personnel (rôle, niveau d'accès 1–5, mot de passe) |
+| `DB_STAFF` | 16 membres du personnel (rôle, niveau d'accès 1–5) — les mots de passe sont hachés côté serveur |
 | `DB_MEDICAMENTS` | 45 médicaments (DCI, forme, dosage, voie, catégorie) |
 | `DB_OBSERVATIONS` | Notes cliniques par patient |
 | `DB_CONSTANTES` | Constantes vitales par patient |
@@ -304,12 +439,13 @@ Toutes les données de démonstration sont des tableaux JavaScript statiques exp
 
 | Fichier | Ce qu'il faut savoir |
 |---------|---------------------|
-| `src/api/client.js` | Changer `API_BASE` pour pointer vers un autre serveur |
-| `src/ai/prompts.js` | Modifier les instructions données à l'IA |
-| `src/utils/nlp.js` | Ajouter des médicaments, corriger des règles d'extraction |
+| `src/nlp/` | Write out : règles de normalisation, complétude, questions, rédaction — tout est testé dans `nlpV2.test.js` |
+| `src/nlp/schema.js` | Prompt et exemples donnés au modèle d'extraction |
+| `server/nlp/cas-evaluation.js` | Phrases annotées du banc d'évaluation — à enrichir |
+| `src/ai/prompts.js` | Prompts de Doctor AI et de l'analyse IA |
+| `src/ai/dossier.js` | Ce que Doctor AI voit (et ce que chaque niveau d'accès peut voir) |
 | `src/constants/theme.js` | Changer toute la palette de couleurs en un seul endroit |
-| `src/components/nlp/NLPBot.jsx` | Modifier le dialogue multi-étapes (délai / fréquence / durée) |
-| `server.js` | Changer le modèle LLM (variable `model`, routes `/api/claude*`) |
+| `.env` | Changer de modèle : `LLM_MODEL` (Ollama) ou `LLM_BACKEND=groq` + `GROQ_MODEL` |
 
 ---
 
@@ -374,8 +510,10 @@ npm start                                   # Démarrer le frontend
 npm run build                               # Build de production
 npm test                                    # Tests en mode watch
 npm test -- --watchAll=false                # Tests en mode CI
-npm test -- --testPathPattern=ChatPanel     # Un seul fichier de test
-npm test -- --testNamePattern="CHAT-01"     # Tests par nom
+npm test -- --testPathPattern=nlpV2         # Un seul fichier de test
+npm run bdpm                                # Construire la base publique des médicaments
+node server/nlp/evaluation.js               # Banc du Write out (--modele <nom> pour comparer)
+node server/doctor/evaluation-doctor.js     # Banc de Doctor AI
 
 sqlite3 smartux-ai/sillage.db               # Explorer la base directement
 sqlite3 sillage_new.db < sillage_database.sql  # Réinitialiser depuis le schéma SQL
@@ -417,19 +555,24 @@ Définis dans `src/constants/theme.js` — modifier ce seul fichier change la pa
 
 ## Sécurité & contraintes
 
-- **Disclaimer IA obligatoire** : toute réponse commence par `"Analyse assistée par IA — vérification clinique recommandée"` — double couche système + failsafe dans le code
-- **Anonymisation RGPD** : les patients sont identifiés par `H-{id}` dans les prompts envoyés à l'IA, jamais par leur nom réel
+- **Le LLM extrait, le code décide** — toute valeur absente de la phrase saisie est rejetée ; les contrôles de sécurité sont des règles déterministes, recalculées par le serveur à la validation
+- **Réponses de Doctor AI vérifiées** — chaque chiffre doit figurer dans la source citée, sinon il est signalé « À vérifier » ; une information absente est déclarée « non renseignée »
+- **Données** — en local (Ollama), rien ne quitte la machine ; avec Groq, données fictives uniquement et identités pseudonymisées (`H-{id}`) dans Doctor AI ; l'analyse IA du dossier est toujours pseudonymisée
+- **Droits appliqués côté serveur** — toutes les routes exigent un jeton ; le contexte envoyé aux modèles est filtré par niveau d'accès ; prescrire exige le niveau 4
+- **Biométrie** — comparaison des visages sur le serveur, gabarits jamais envoyés au navigateur, enrôlement limité à son propre visage. Pas de détection du vivant : une photo peut tromper la caméra
 - **L'IA ne pose pas de diagnostic** — hypothèses uniquement, à vérifier par le clinicien
-- **Biométrie simulée** — la caméra s'ouvre mais aucun traitement biométrique réel n'est effectué
-- **Prototype de recherche** — non certifié pour usage clinique réel
+- **Prototype de recherche** — non certifié pour usage clinique réel (une aide à la prescription relève du marquage CE dispositif médical)
 
 ---
 
 ## Dépannage
 
-**Le NLP affiche "Erreur serveur IA"**
-- Vérifier que `node server.js` tourne (Terminal 1)
-- Vérifier que `GROQ_API_KEY` dans `.env` est valide sur [console.groq.com](https://console.groq.com)
+**Le Write out ou Doctor AI affichent une erreur**
+- Vérifier que `node server.js` tourne (Terminal 1) et qu'Ollama est lancé : `ollama list` doit afficher `ministral-3:8b`
+- Avec Groq : vérifier `LLM_BACKEND=groq` et la clé `GROQ_API_KEY` sur [console.groq.com](https://console.groq.com)
+
+**La première analyse est lente (10 à 15 s)**
+- Normal : Ollama charge le modèle en mémoire. Pour accélérer la génération sur une carte de 8 Go : variables d'environnement Ollama `OLLAMA_FLASH_ATTENTION=1` et `OLLAMA_KV_CACHE_TYPE=q8_0`, puis redémarrer Ollama
 
 **La page ne s'affiche pas**
 - Vérifier que `npm start` tourne (Terminal 2)
@@ -446,9 +589,9 @@ Définis dans `src/constants/theme.js` — modifier ce seul fichier change la pa
 Le code source est organisé en modules indépendants pour faciliter les contributions :
 
 - **Ajouter une fonctionnalité UI** → créer un composant dans `src/components/` et l'importer dans `SmartUX_AI_Bots.jsx`
-- **Modifier les prompts IA** → éditer `src/ai/prompts.js` uniquement
+- **Modifier les prompts IA** → `src/nlp/schema.js` (extraction) ou `src/ai/prompts.js` (Doctor AI, analyse IA)
 - **Ajouter un médicament ou un patient de démo** → éditer `src/database.js` uniquement
-- **Changer le modèle LLM** → modifier `model` dans `server.js` (routes `/api/claude` et `/api/claude-stream`)
+- **Changer le modèle LLM** → `LLM_MODEL` dans `.env`, puis relancer les deux bancs d'évaluation pour comparer
 - **Changer l'URL du backend** → modifier `API_BASE` dans `src/api/client.js`
 - **Écrire un test** → ajouter un fichier `*.test.js` dans `src/__tests__/` (Jest + React Testing Library)
 

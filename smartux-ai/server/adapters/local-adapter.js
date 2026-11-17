@@ -8,6 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 const path = require("path");
+const { pathToFileURL } = require("url");
 
 class LocalAdapter {
   constructor() {
@@ -19,7 +20,8 @@ class LocalAdapter {
     if (this._cache) return this._cache;
 
     const dbPath = path.resolve(__dirname, "../../src/database.js");
-    const mod = await import(dbPath);
+    // URL file:// obligatoire : un chemin absolu Windows (C:…) fait échouer import()
+    const mod = await import(pathToFileURL(dbPath).href);
 
     this._cache = {
       patients:     mod.DB_PATIENTS,

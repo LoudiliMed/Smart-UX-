@@ -4,7 +4,7 @@
 //    • Autocomplete dropdown (fuzzy match against AUTOCOMPLETE_CORPUS)
 //    • Voice recognition (Web Speech API — French)
 //    • Command history navigation (↑ / ↓)
-//  Used by NLPBot for the main prescription input bar.
+//  Used by WriteOut for the main prescription input bar.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useState, useEffect, useRef } from "react";

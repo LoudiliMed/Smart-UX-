@@ -1,12 +1,15 @@
 require("dotenv").config();
-const express = require("express");
-const cors = require("cors");
-const Database = require("better-sqlite3");
-const path = require("path");
-const crypto = require("crypto");
+const express      = require("express");
+const cors         = require("cors");
+const Database     = require("better-sqlite3");
+const path         = require("path");
+const jwt          = require("jsonwebtoken");
+const cookieParser = require("cookie-parser");
+const crypto       = require("crypto");
 const { createAdapter } = require("./server/adapters");
+const nlpV2        = require("./server/nlp/extraction");
 
-// ─── Staff lookup (no passwords — source of truth for auth responses) ─────────
+// ─── Personnel (sans mot de passe — source de vérité des réponses d'authentification)
 const STAFF_LOOKUP = [
   { staff_id:1,  employee_number:"EMP-001", title:"Dr",  last_name:"Martin",    first_name:"Sophie",   role_label:"Médecin",                         access_level:4, dept:"Cardiologie",           specialty:"Cardiologie",            biometric_enrolled:1 },
   { staff_id:2,  employee_number:"EMP-002", title:"Pr",  last_name:"Dubois",    first_name:"Laurent",  role_label:"Médecin",                         access_level:4, dept:"Neurologie",            specialty:"Neurologie",             biometric_enrolled:1 },
@@ -26,57 +29,101 @@ const STAFF_LOOKUP = [
   { staff_id:16, employee_number:"EMP-ADM", title:"",    last_name:"",          first_name:"Admin",    role_label:"Super Administrateur",            access_level:5, dept:"Administration Système",specialty:"Gestion des accès",      biometric_enrolled:1 },
 ];
 
-// Default credentials hashed on first startup (plaintext only used once, then stored as scrypt hash)
+// Mots de passe par défaut, hachés (scrypt) au premier démarrage puis stockés en base
 const DEFAULT_CREDENTIALS = [
-  { staff_id:1,  password:"sophie2024"  },
-  { staff_id:2,  password:"laurent2024" },
-  { staff_id:3,  password:"isa2024"     },
-  { staff_id:4,  password:"karim2024"   },
-  { staff_id:5,  password:"celine2024"  },
-  { staff_id:6,  password:"pierre2024"  },
-  { staff_id:7,  password:"nadia2024"   },
-  { staff_id:8,  password:"marc2024"    },
-  { staff_id:9,  password:"amina2024"   },
-  { staff_id:10, password:"julien2024"  },
-  { staff_id:11, password:"lea2024"     },
-  { staff_id:12, password:"thomas2024"  },
-  { staff_id:13, password:"marie2024"   },
-  { staff_id:14, password:"paul2024"    },
-  { staff_id:15, password:"helene2024"  },
-  { staff_id:16, password:"admin"       },
+  { staff_id:1,  password:"sophie2024"  }, { staff_id:2,  password:"laurent2024" },
+  { staff_id:3,  password:"isa2024"     }, { staff_id:4,  password:"karim2024"   },
+  { staff_id:5,  password:"celine2024"  }, { staff_id:6,  password:"pierre2024"  },
+  { staff_id:7,  password:"nadia2024"   }, { staff_id:8,  password:"marc2024"    },
+  { staff_id:9,  password:"amina2024"   }, { staff_id:10, password:"julien2024"  },
+  { staff_id:11, password:"lea2024"     }, { staff_id:12, password:"thomas2024"  },
+  { staff_id:13, password:"marie2024"   }, { staff_id:14, password:"paul2024"    },
+  { staff_id:15, password:"helene2024"  }, { staff_id:16, password:"admin"       },
 ];
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString("hex");
-  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${hash}`;
+  return `${salt}:${crypto.scryptSync(password, salt, 64).toString("hex")}`;
 }
 
 function verifyPassword(password, stored) {
   const [salt, hash] = stored.split(":");
-  const computed = crypto.scryptSync(password, salt, 64).toString("hex");
-  return computed === hash;
+  const calcule = crypto.scryptSync(password, salt, 64);
+  return crypto.timingSafeEqual(calcule, Buffer.from(hash, "hex"));   // comparaison à temps constant
 }
 
+const PORT    = Number(process.env.PORT) || 3001;
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, "sillage.db");
 const sihAdapter = createAdapter();
 
-const PORT = Number(process.env.PORT) || 3001;
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, "sillage.db");
+const app = express();
 
-// Sans clé Groq, les routes IA renvoient des réponses simulées (démo en ligne)
-const DEMO_MODE = !process.env.GROQ_API_KEY;
-if (DEMO_MODE) {
-  console.warn("GROQ_API_KEY manquante — mode DEMO : réponses IA simulées.");
+// ─── CORS — en développement le front passe par le proxy CRA (même origine) ───
+//  credentials requis pour le cookie httpOnly du refresh token
+app.use(cors({ origin: process.env.CORS_ORIGIN || "http://localhost:3000", credentials: true }));
+app.use(express.json({ limit: "1mb" }));
+app.use(cookieParser());
+
+// ─── JWT ──────────────────────────────────────────────────────────────────────
+const JWT_SECRET         = process.env.JWT_SECRET || "sillage-dev-secret-2026";
+const ACCESS_TOKEN_TTL   = "15m";   // access token : 15 minutes
+const REFRESH_TOKEN_DAYS = 7;       // refresh token : 7 jours, opaque (aléatoire, haché en base)
+if (process.env.NODE_ENV === "production" && !process.env.JWT_SECRET) {
+  console.warn("⚠ JWT_SECRET absent en production : définissez-le (render.yaml le génère).");
 }
 
-const app = express();
-app.use(cors());
-app.use(express.json());
+const hashToken = (t) => crypto.createHash("sha256").update(t).digest("hex");
+const randToken = () => crypto.randomBytes(64).toString("hex");
+const expiresAt = (days) => new Date(Date.now() + days * 86400_000).toISOString();
+
+// Cookie du refresh token — httpOnly + SameSite=Strict contre XSS et CSRF
+const REFRESH_COOKIE_OPTS = {
+  httpOnly: true,
+  sameSite: "strict",
+  secure:   process.env.NODE_ENV === "production",
+  path:     "/api",
+  maxAge:   REFRESH_TOKEN_DAYS * 86400_000,
+};
+
+function verifyToken(req, res, next) {
+  const auth = req.headers.authorization;
+  if (!auth?.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "Non authentifié — token manquant" });
+  }
+  try {
+    req.user = jwt.verify(auth.slice(7), JWT_SECRET);
+    next();
+  } catch (e) {
+    return res.status(401).json({ error: e.name === "TokenExpiredError" ? "Session expirée — reconnectez-vous" : "Token invalide" });
+  }
+}
+
+/** Émet un access token (body) et un refresh token (cookie httpOnly, haché en base). */
+function issueTokens(user, res) {
+  const access_token = jwt.sign(
+    { staff_id: user.staff_id, access_level: user.access_level, employee_number: user.employee_number },
+    JWT_SECRET,
+    { expiresIn: ACCESS_TOKEN_TTL },
+  );
+  const refresh_token = randToken();
+  db.prepare("INSERT INTO refresh_tokens (token_hash, staff_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
+    .run(hashToken(refresh_token), user.staff_id, expiresAt(REFRESH_TOKEN_DAYS), new Date().toISOString());
+  res.cookie("refresh_token", refresh_token, REFRESH_COOKIE_OPTS);
+  return res.json({ access_token, user });
+}
 
 // ─── Base de données SQLite ───────────────────────────────────────────────────
 const db = new Database(DB_PATH);
 
 db.exec(`
+  CREATE TABLE IF NOT EXISTS refresh_tokens (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT    NOT NULL UNIQUE,
+    staff_id   INTEGER NOT NULL,
+    expires_at TEXT    NOT NULL,
+    created_at TEXT    NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS prescriptions (
     prescription_id   INTEGER PRIMARY KEY,
     patient_id        INTEGER,
@@ -109,181 +156,344 @@ db.exec(`
     nb_jours          INTEGER,
     echeance          TEXT,
     indication_clinique TEXT,
-    urgence           TEXT
-  )
-`);
+    urgence           TEXT,
+    prescripteur_id   INTEGER
+  );
 
-// Migration: add new columns to existing prescriptions tables
-for (const col of [
-  ["fois_par_jour", "INTEGER"],
-  ["nb_jours", "INTEGER"],
-  ["echeance", "TEXT"],
-  ["indication_clinique", "TEXT"],
-  ["urgence", "TEXT"],
-]) {
-  try { db.exec(`ALTER TABLE prescriptions ADD COLUMN ${col[0]} ${col[1]}`); }
-  catch (_) { /* column already exists */ }
-}
-
-db.exec(`
   CREATE TABLE IF NOT EXISTS staff_credentials (
     staff_id      INTEGER PRIMARY KEY,
     password_hash TEXT NOT NULL
-  )
-`);
+  );
 
-// Seed hashed passwords on first run — plaintext never leaves the server
-const credCount = db.prepare("SELECT COUNT(*) as n FROM staff_credentials").get().n;
-if (credCount === 0) {
-  const insertCred = db.prepare("INSERT INTO staff_credentials (staff_id, password_hash) VALUES (?, ?)");
-  for (const { staff_id, password } of DEFAULT_CREDENTIALS) {
-    insertCred.run(staff_id, hashPassword(password));
-  }
-  console.log("staff_credentials: mots de passe hachés initialisés.");
-}
-
-// ─── Empreintes faciales (reconnaissance biométrique) ─────────────────────────
-//  Un descripteur = embedding 128-float calculé par face-api.js côté navigateur.
-//  Aucune image n'est stockée — uniquement le vecteur, sérialisé en JSON.
-db.exec(`
+  -- Empreintes faciales : embedding de 128 valeurs calculé par face-api.js, aucune image
   CREATE TABLE IF NOT EXISTS face_descriptors (
     staff_id        INTEGER PRIMARY KEY,
     employee_number TEXT,
     descriptor_json TEXT NOT NULL,
     enrolled_at     TEXT
-  )
+  );
 `);
 
-// GET tous les visages enrôlés
-app.get("/api/faces", (req, res) => {
-  const rows = db.prepare("SELECT * FROM face_descriptors").all();
-  const parsed = rows.map(r => ({
-    staff_id: r.staff_id,
-    employee_number: r.employee_number,
-    descriptor: JSON.parse(r.descriptor_json),
-    enrolled_at: r.enrolled_at,
-  }));
-  res.json(parsed);
-});
+// Migration des bases existantes : colonnes ajoutées au fil du projet
+const colonnes = new Set(db.prepare("PRAGMA table_info(prescriptions)").all().map((c) => c.name));
+for (const [nom, type] of [
+  ["fois_par_jour", "INTEGER"], ["nb_jours", "INTEGER"], ["echeance", "TEXT"],
+  ["indication_clinique", "TEXT"], ["urgence", "TEXT"], ["prescripteur_id", "INTEGER"],
+]) {
+  if (!colonnes.has(nom)) db.exec(`ALTER TABLE prescriptions ADD COLUMN ${nom} ${type}`);
+}
 
-// POST enrôler / mettre à jour le visage d'un membre du personnel
-app.post("/api/faces", (req, res) => {
-  const { staff_id, employee_number, descriptor } = req.body;
-  if (!Number.isInteger(staff_id) || !Array.isArray(descriptor) || descriptor.length !== 128) {
-    return res.status(400).json({ error: "staff_id (int) et descriptor (128 floats) requis" });
-  }
-  db.prepare(`
-    INSERT OR REPLACE INTO face_descriptors (staff_id, employee_number, descriptor_json, enrolled_at)
-    VALUES (@staff_id, @employee_number, @descriptor_json, @enrolled_at)
-  `).run({
-    staff_id,
-    employee_number: employee_number || null,
-    descriptor_json: JSON.stringify(descriptor),
-    enrolled_at: new Date().toISOString(),
-  });
-  res.json({ success: true });
-});
+// Mots de passe hachés au premier démarrage — le clair ne quitte jamais le serveur
+if (db.prepare("SELECT COUNT(*) AS n FROM staff_credentials").get().n === 0) {
+  const inserer = db.prepare("INSERT INTO staff_credentials (staff_id, password_hash) VALUES (?, ?)");
+  for (const { staff_id, password } of DEFAULT_CREDENTIALS) inserer.run(staff_id, hashPassword(password));
+  console.log("staff_credentials : mots de passe hachés initialisés.");
+}
 
-// DELETE supprimer l'enrôlement d'un membre
-app.delete("/api/faces/:staffId", (req, res) => {
-  db.prepare("DELETE FROM face_descriptors WHERE staff_id = ?").run(Number(req.params.staffId));
-  res.json({ success: true });
-});
+// ─── Authentification ─────────────────────────────────────────────────────────
 
-// POST authentification
-app.post("/api/auth", (req, res) => {
+const trouverSoignant = (login) => {
+  const q = String(login || "").trim().toLowerCase();
+  return STAFF_LOOKUP.find((u) =>
+    u.last_name.toLowerCase() === q || u.employee_number.toLowerCase() === q || u.first_name.toLowerCase() === q);
+};
+
+// POST /api/auth — mot de passe (alias historique : /api/login)
+function connexionMotDePasse(req, res) {
   const { login, password } = req.body;
   if (!login || !password) return res.status(400).json({ error: "Identifiants manquants." });
-
-  const q = login.trim().toLowerCase();
-  const staff = STAFF_LOOKUP.find(u =>
-    u.last_name.toLowerCase() === q ||
-    u.employee_number.toLowerCase() === q ||
-    u.first_name.toLowerCase() === q
-  );
-  if (!staff) return res.status(401).json({ error: "Identifiant inconnu." });
-
-  const cred = db.prepare("SELECT password_hash FROM staff_credentials WHERE staff_id = ?").get(staff.staff_id);
+  const staff = trouverSoignant(login);
+  const cred = staff && db.prepare("SELECT password_hash FROM staff_credentials WHERE staff_id = ?").get(staff.staff_id);
   if (!cred || !verifyPassword(password, cred.password_hash)) {
-    return res.status(401).json({ error: "Mot de passe incorrect." });
+    return res.status(401).json({ error: "Identifiant ou mot de passe incorrect." });
   }
+  return issueTokens(staff, res);
+}
+app.post("/api/auth", connexionMotDePasse);
+app.post("/api/login", connexionMotDePasse);
 
-  res.json({ user: staff });
+// POST /api/auth/visage — reconnaissance faciale décidée CÔTÉ SERVEUR : le
+// navigateur envoie le descripteur calculé par la caméra ; les gabarits enrôlés
+// ne quittent jamais le serveur.
+const SEUIL_VISAGE = 0.55;   // distance euclidienne (face-api.js recommande 0,6 ; resserré)
+app.post("/api/auth/visage", (req, res) => {
+  const { descriptor } = req.body;
+  if (!Array.isArray(descriptor) || descriptor.length !== 128 || !descriptor.every(Number.isFinite)) {
+    return res.status(400).json({ error: "Descripteur facial invalide (128 valeurs attendues)." });
+  }
+  let meilleur = null;
+  for (const r of db.prepare("SELECT staff_id, descriptor_json FROM face_descriptors").all()) {
+    const ref = JSON.parse(r.descriptor_json);
+    const d = Math.sqrt(ref.reduce((s, v, i) => s + (v - descriptor[i]) ** 2, 0));
+    if (!meilleur || d < meilleur.d) meilleur = { staff_id: r.staff_id, d };
+  }
+  if (!meilleur || meilleur.d >= SEUIL_VISAGE) return res.status(401).json({ error: "Identité non reconnue — accès refusé." });
+  const staff = STAFF_LOOKUP.find((s) => s.staff_id === meilleur.staff_id);
+  if (!staff) return res.status(401).json({ error: "Visage reconnu mais employé introuvable dans la base." });
+  return issueTokens(staff, res);
 });
 
-// GET toutes les prescriptions
-app.get("/api/prescriptions", (req, res) => {
+// POST /api/login/simulate — lecture de badge simulée (prototype sans lecteur RFID).
+// Désactivable en déploiement public : BADGE_SIMULE=0
+app.post("/api/login/simulate", (req, res) => {
+  if (process.env.BADGE_SIMULE === "0") return res.status(403).json({ error: "Badge simulé désactivé." });
+  const staff = STAFF_LOOKUP.find((s) => s.staff_id === Number(req.body.staff_id));
+  if (!staff) return res.status(404).json({ error: "Utilisateur non trouvé" });
+  return issueTokens(staff, res);
+});
+
+// POST /api/refresh — échange le cookie httpOnly contre un nouvel access token (rotation)
+app.post("/api/refresh", (req, res) => {
+  const token = req.cookies?.refresh_token;
+  if (!token) return res.status(401).json({ error: "Refresh token manquant" });
+  const hash = hashToken(token);
+  const row = db.prepare("SELECT * FROM refresh_tokens WHERE token_hash = ?").get(hash);
+  if (!row) return res.status(401).json({ error: "Refresh token invalide" });
+  db.prepare("DELETE FROM refresh_tokens WHERE token_hash = ?").run(hash);
+  if (new Date(row.expires_at) < new Date()) {
+    res.clearCookie("refresh_token", { path: "/api" });
+    return res.status(401).json({ error: "Refresh token expiré — reconnectez-vous" });
+  }
+  const staff = STAFF_LOOKUP.find((s) => s.staff_id === row.staff_id);
+  if (!staff) return res.status(401).json({ error: "Utilisateur introuvable" });
+  return issueTokens(staff, res);
+});
+
+// POST /api/logout — invalide le refresh token côté serveur
+app.post("/api/logout", (req, res) => {
+  const token = req.cookies?.refresh_token;
+  if (token) db.prepare("DELETE FROM refresh_tokens WHERE token_hash = ?").run(hashToken(token));
+  res.clearCookie("refresh_token", { path: "/api" });
+  res.json({ success: true });
+});
+
+// ─── Enrôlement facial (authentifié) ─────────────────────────────────────────
+//  Chacun enrôle son propre visage ; un administrateur (niveau 5) peut gérer
+//  ceux des autres. La liste ne renvoie jamais les descripteurs.
+const peutGererVisage = (req, staffId) => req.user.staff_id === staffId || req.user.access_level >= 5;
+
+app.get("/api/faces", verifyToken, (req, res) => {
+  res.json(db.prepare("SELECT staff_id, employee_number, enrolled_at FROM face_descriptors").all());
+});
+
+app.post("/api/faces", verifyToken, (req, res) => {
+  const { descriptor } = req.body;
+  const staff_id = Number.isInteger(req.body.staff_id) ? req.body.staff_id : req.user.staff_id;
+  if (!peutGererVisage(req, staff_id)) return res.status(403).json({ error: "Vous ne pouvez enrôler que votre propre visage." });
+  if (!Array.isArray(descriptor) || descriptor.length !== 128 || !descriptor.every(Number.isFinite)) {
+    return res.status(400).json({ error: "descriptor (128 valeurs) requis" });
+  }
+  const staff = STAFF_LOOKUP.find((s) => s.staff_id === staff_id);
+  db.prepare(`
+    INSERT OR REPLACE INTO face_descriptors (staff_id, employee_number, descriptor_json, enrolled_at)
+    VALUES (?, ?, ?, ?)
+  `).run(staff_id, staff?.employee_number ?? null, JSON.stringify(descriptor), new Date().toISOString());
+  res.json({ success: true });
+});
+
+app.delete("/api/faces/:staffId", verifyToken, (req, res) => {
+  const staff_id = Number(req.params.staffId);
+  if (!peutGererVisage(req, staff_id)) return res.status(403).json({ error: "Action réservée à l'intéressé ou à un administrateur." });
+  db.prepare("DELETE FROM face_descriptors WHERE staff_id = ?").run(staff_id);
+  res.json({ success: true });
+});
+
+// ─── Prescriptions ────────────────────────────────────────────────────────────
+
+app.get("/api/prescriptions", verifyToken, (req, res) => {
   const rows = db.prepare("SELECT * FROM prescriptions ORDER BY created_at DESC").all();
-  const parsed = rows.map(r => ({
-    ...r,
-    is_validated: !!r.is_validated,
-    is_cancelled: !!r.is_cancelled,
-  }));
-  res.json(parsed);
+  res.json(rows.map((r) => ({ ...r, is_validated: !!r.is_validated, is_cancelled: !!r.is_cancelled })));
 });
 
-// POST enregistrer une prescription
-app.post("/api/prescriptions", (req, res) => {
-  const rx = req.body;
-  const stmt = db.prepare(`
-    INSERT OR REPLACE INTO prescriptions (
-      prescription_id, patient_id, patient_name_free, medicament_id, drug_name_free,
-      dosage, form, route, frequency, indication, diagnostic, service, chambre,
-      priorite, allergie_signalee, action, examen, notes, nlp_raw_text,
-      nlp_extracted_json, nlp_confidence, nlp_fields_auto, is_validated,
-      is_cancelled, validated_at, source, created_at,
-      fois_par_jour, nb_jours, echeance, indication_clinique, urgence
-    ) VALUES (
-      @prescription_id, @patient_id, @patient_name_free, @medicament_id, @drug_name_free,
-      @dosage, @form, @route, @frequency, @indication, @diagnostic, @service, @chambre,
-      @priorite, @allergie_signalee, @action, @examen, @notes, @nlp_raw_text,
-      @nlp_extracted_json, @nlp_confidence, @nlp_fields_auto, @is_validated,
-      @is_cancelled, @validated_at, @source, @created_at,
-      @fois_par_jour, @nb_jours, @echeance, @indication_clinique, @urgence
-    )
-  `);
-  stmt.run({
-    ...rx,
-    is_validated: rx.is_validated ? 1 : 0,
-    is_cancelled: rx.is_cancelled ? 1 : 0,
-    fois_par_jour: rx.fois_par_jour ?? null,
-    nb_jours: rx.nb_jours ?? null,
-    echeance: rx.echeance ?? null,
-    indication_clinique: rx.indication_clinique ?? null,
-    urgence: rx.urgence ?? null,
-  });
+const COLONNES_PRESCRIPTION = [
+  "prescription_id", "patient_id", "patient_name_free", "medicament_id", "drug_name_free",
+  "dosage", "form", "route", "frequency", "indication", "diagnostic", "service", "chambre",
+  "priorite", "allergie_signalee", "action", "examen", "notes", "nlp_raw_text",
+  "nlp_extracted_json", "nlp_confidence", "nlp_fields_auto", "is_validated",
+  "is_cancelled", "validated_at", "source", "created_at",
+  "fois_par_jour", "nb_jours", "echeance", "indication_clinique", "urgence", "prescripteur_id",
+];
+const INSERT_PRESCRIPTION = db.prepare(
+  `INSERT OR REPLACE INTO prescriptions (${COLONNES_PRESCRIPTION.join(", ")})
+   VALUES (${COLONNES_PRESCRIPTION.map((c) => `@${c}`).join(", ")})`,
+);
+
+// Le prescripteur vient toujours du jeton, jamais du corps de la requête
+const insererPrescription = (rx, prescripteurId) => INSERT_PRESCRIPTION.run({
+  ...Object.fromEntries(COLONNES_PRESCRIPTION.map((c) => [c, rx[c] ?? null])),
+  is_validated: rx.is_validated ? 1 : 0,
+  is_cancelled: rx.is_cancelled ? 1 : 0,
+  prescripteur_id: prescripteurId ?? null,
+});
+
+app.post("/api/prescriptions", verifyToken, (req, res) => {
+  insererPrescription(req.body, req.user.staff_id);
   res.json({ success: true });
 });
 
-// PATCH mettre à jour une prescription
-app.patch("/api/prescriptions/:id", (req, res) => {
-  const { id } = req.params;
-  const changes = req.body;
-  const fields = Object.keys(changes).map(k => `${k} = @${k}`).join(", ");
-  const stmt = db.prepare(`UPDATE prescriptions SET ${fields} WHERE prescription_id = @id`);
-  stmt.run({
-    ...changes,
-    id: Number(id),
-    is_validated: changes.is_validated !== undefined ? (changes.is_validated ? 1 : 0) : undefined,
-    is_cancelled: changes.is_cancelled !== undefined ? (changes.is_cancelled ? 1 : 0) : undefined,
-  });
+// PATCH — liste blanche : les noms de colonnes ne viennent plus du client
+const MODIFIABLES = ["is_validated", "is_cancelled", "validated_at", "echeance", "priorite", "notes"];
+app.patch("/api/prescriptions/:id", verifyToken, (req, res) => {
+  const champs = Object.keys(req.body).filter((k) => MODIFIABLES.includes(k));
+  if (!champs.length) return res.status(400).json({ error: `Champs modifiables : ${MODIFIABLES.join(", ")}` });
+  const valeurs = Object.fromEntries(champs.map((k) => [k,
+    ["is_validated", "is_cancelled"].includes(k) ? (req.body[k] ? 1 : 0) : req.body[k]]));
+  db.prepare(`UPDATE prescriptions SET ${champs.map((k) => `${k} = @${k}`).join(", ")} WHERE prescription_id = @id`)
+    .run({ ...valeurs, id: Number(req.params.id) });
   res.json({ success: true });
 });
 
-// ─── Routes SIH — Adaptateur (local | FHIR R4) ───────────────────────────────
+// ─── Write out — le LLM extrait, le code décide ───────────────────────────────
+//  POST /api/nlp/v2         { texte, contexte:{patient_id}, etat?, question? }
+//    · sans état   : nouvelle phrase (filtre d'intention, extraction, analyse)
+//    · avec état   : réponse à une question (lue par règles, LLM seulement si besoin)
+//  POST /api/nlp/v2/valider { etat, contexte, confirmer_alertes }
+//    · recalcule tout côté serveur, refuse un ordre incomplet ou une alerte
+//      critique non confirmée, puis enregistre les lignes.
+const prescriptionsActives = () => db.prepare("SELECT * FROM prescriptions WHERE is_cancelled = 0").all();
 
-// GET /api/patients — liste de tous les patients
-app.get("/api/patients", async (req, res) => {
+app.post("/api/nlp/v2", verifyToken, async (req, res) => {
   try {
-    const patients = await sihAdapter.getPatients();
-    res.json(patients);
+    const { texte, contexte = {}, etat, question } = req.body;
+    if (!texte?.trim()) return res.status(400).json({ error: "Texte vide" });
+    const P = await nlpV2.pipeline();
+    let nouvelEtat;
+    let extraction_ms = null;
+
+    if (etat && question) {
+      nouvelEtat = P.appliquerReponseSimple(etat, question, texte);
+      if (!nouvelEtat) {
+        const r = await nlpV2.extraire(texte, { contexte: `Réponse à la question : « ${question.texte} »` });
+        extraction_ms = r.ms;
+        nouvelEtat = P.appliquerReponseExtraite(etat, question, texte, r.extraction);
+      }
+    } else {
+      // Couche primaire : salutation, question, saisie vide → réponse immédiate, sans LLM
+      const evident = P.prefiltrer(texte);
+      if (evident) return res.json({ vide: true, filtre: P.reponseFiltre(evident.type, evident), meta: { extraction_ms: 0 } });
+      const r = await nlpV2.extraire(texte);
+      extraction_ms = r.ms;
+      nouvelEtat = P.nouvelEtat(texte, r.extraction);
+    }
+
+    const resultat = P.analyser(nouvelEtat, contexte, prescriptionsActives());
+    // Pas d'ordre ancré dans la phrase : le code tranche selon l'intention détectée
+    const filtre = etat ? null : P.decider(resultat, nouvelEtat.intention);
+    res.json({ ...resultat, ...(filtre && { filtre }), meta: { modele: nlpV2.MODELE, extraction_ms } });
   } catch (e) {
+    console.error("[nlp/v2]", e.message);
     res.status(502).json({ error: e.message });
   }
 });
 
-// GET /api/patients/:id — dossier complet d'un patient
-app.get("/api/patients/:id", async (req, res) => {
+// Analyse IA du dossier — complément non bloquant des règles : le LLM relit le
+// dossier anonymisé (H-{id}) et l'ordonnance pour signaler ce que les règles ne
+// voient pas (grossesse, insuffisance rénale évoquée dans une note, âge…).
+app.post("/api/nlp/v2/analyse-ia", verifyToken, async (req, res) => {
+  try {
+    const { etat, contexte = {} } = req.body;
+    if (!etat?.ordres) return res.status(400).json({ error: "État manquant" });
+    const P = await nlpV2.pipeline();
+    const { SYSTEM_PROMPT_ALERT, buildDossierContext, parseAlertBlocks } = await nlpV2.prompts();
+
+    const actifs = prescriptionsActives();
+    const r = P.analyser(etat, contexte, actifs);
+    const medicaments = r.ordres.filter((o) => ["prescrire", "modifier", "arreter"].includes(o.type));
+    if (r.patient.statut !== "ok" || !medicaments.length) return res.json({ alertes: [], ignoree: true });
+
+    const patient = r.patient.patient;
+    const dossier = buildDossierContext(patient, actifs.filter((rx) => rx.patient_id === patient.patient_id));
+    const dejaSignale = r.alertes.filter((a) => a.gravite !== "INFO").map((a) => `- ${a.message}`).join("\n");
+    const message =
+      `Ordonnance proposée :\n${medicaments.map((o) => `- ${o.phrase}`).join("\n")}\n\n` +
+      (dejaSignale ? `Déjà signalé par le moteur de règles (NE PAS répéter) :\n${dejaSignale}\n\n` : "") +
+      "Signale uniquement les risques supplémentaires propres à CE patient (terrain, grossesse, fonction rénale, âge, poids, notes cliniques).";
+
+    const { texte, ms, modele } = await nlpV2.discuter(`${SYSTEM_PROMPT_ALERT}\n\n=== DOSSIER PATIENT ===\n${dossier}`, message);
+    res.json({ alertes: parseAlertBlocks(texte).map((a, i) => ({ id: `IA-${i}`, ...a })), modele, ms });
+  } catch (e) {
+    console.error("[nlp/v2/analyse-ia]", e.message);
+    res.status(502).json({ error: e.message });
+  }
+});
+
+app.post("/api/nlp/v2/valider", verifyToken, async (req, res) => {
+  const { etat, contexte = {}, confirmer_alertes = false } = req.body;
+  if (!etat?.ordres) return res.status(400).json({ error: "État manquant" });
+  const P = await nlpV2.pipeline();
+  const resultat = P.analyser(etat, contexte, prescriptionsActives());
+
+  // Prescrire, modifier ou arrêter un traitement exige le droit de prescription (niveau 4)
+  const prescrit = resultat.ordres.some((o) => ["prescrire", "modifier", "arreter"].includes(o.type));
+  if (prescrit && (req.user.access_level ?? 0) < 4) return res.status(403).json({ error: "Droit de prescription requis" });
+  if (!resultat.pret) return res.status(409).json({ error: "Ordre incomplet", questions: resultat.questions });
+  if (resultat.bloquant && !confirmer_alertes) {
+    return res.status(409).json({ error: "Alerte critique non confirmée", alertes: resultat.alertes.filter((a) => a.gravite === "CRITIQUE") });
+  }
+
+  const base = Date.now() * 10;
+  const lignes = P.lignesPrescription(resultat)
+    .map((l, i) => ({ ...l, prescription_id: base + i, prescripteur_id: req.user.staff_id }));
+  db.transaction((rows) => rows.forEach((r) => insererPrescription(r, req.user.staff_id)))(lignes);
+  res.json({ lignes });
+});
+
+// ─── Doctor AI — dossier complet, sourcé, vérifié ─────────────────────────────
+//  POST /api/doctor-ai { question, historique:[{role, texte}], focus_patient_id }
+//  Flux SSE d'objets JSON : { t } fragment, puis { fin, sources, verification, meta }
+//  ou { erreur }. Le contexte (tous les patients, filtré par les droits) est
+//  construit ici : le navigateur n'envoie que la question.
+app.post("/api/doctor-ai", verifyToken, async (req, res) => {
+  const { question, historique = [], focus_patient_id = null } = req.body;
+  if (!question?.trim()) return res.status(400).json({ error: "Question vide" });
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders();
+  const envoyer = (objet) => res.write(`data: ${JSON.stringify(objet)}\n\n`);
+  const abandon = new AbortController();
+  res.on("close", () => { if (!res.writableFinished) abandon.abort(); });   // onglet fermé : on arrête le modèle
+
+  try {
+    const D = await nlpV2.doctor();
+    const { promptDoctorAI } = await nlpV2.prompts();
+    const soignant = STAFF_LOOKUP.find((s) => s.staff_id === req.user.staff_id) || { access_level: req.user.access_level };
+    const { texte: dossier, sources } = D.construireDossier({
+      prescriptions: db.prepare("SELECT * FROM prescriptions ORDER BY created_at").all(),
+      niveau: req.user.access_level,
+      pseudonymiser: nlpV2.BACKEND === "groq",      // données hors de l'établissement : identités masquées
+      focus: focus_patient_id,
+    });
+    const messages = [
+      { role: "system", content: `${promptDoctorAI(soignant)}\n\n=== DOSSIER ===\n${dossier}` },
+      ...historique.slice(-6).map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: String(m.texte).slice(0, 2000) })),
+      { role: "user", content: question },
+    ];
+    const r = await nlpV2.streamer(messages, (t) => envoyer({ t }), { signal: abandon.signal });
+    const v = D.verifierReponse(r.texte, sources, { aujourdhui: new Date() });
+    envoyer({
+      fin: true,
+      sources: v.citees.map((id) => sources[id]),
+      verification: { ok: v.ok, invalides: v.invalides, problemes: v.problemes },
+      meta: { modele: r.modele, ms: r.ms, jetons_contexte: r.jetons_prompt },
+    });
+  } catch (e) {
+    if (!abandon.signal.aborted) {
+      console.error("[doctor-ai]", e.message);
+      envoyer({ erreur: e.message });
+    }
+  }
+  res.end();
+});
+
+// ─── Routes SIH — adaptateur (local | FHIR R4), authentifiées ────────────────
+const routeSIH = (lire) => async (req, res) => {
+  try { res.json(await lire(req)); } catch (e) { res.status(502).json({ error: e.message }); }
+};
+
+app.get("/api/patients", verifyToken, routeSIH(() => sihAdapter.getPatients()));
+app.get("/api/patients/:id", verifyToken, async (req, res) => {
   try {
     const patient = await sihAdapter.getPatient(req.params.id);
     if (!patient) return res.status(404).json({ error: "Patient introuvable." });
@@ -297,222 +507,14 @@ app.get("/api/patients/:id", async (req, res) => {
     res.status(502).json({ error: e.message });
   }
 });
+app.get("/api/patients/:id/observations", verifyToken, routeSIH((req) => sihAdapter.getObservations(req.params.id)));
+app.get("/api/patients/:id/constantes", verifyToken, routeSIH((req) => sihAdapter.getConstantes(req.params.id)));
+app.get("/api/patients/:id/imagerie", verifyToken, routeSIH((req) => sihAdapter.getImagerie(req.params.id)));
+app.get("/api/medicaments", verifyToken, routeSIH(() => sihAdapter.getMedicaments()));
 
-// GET /api/patients/:id/observations
-app.get("/api/patients/:id/observations", async (req, res) => {
-  try {
-    res.json(await sihAdapter.getObservations(req.params.id));
-  } catch (e) {
-    res.status(502).json({ error: e.message });
-  }
-});
-
-// GET /api/patients/:id/constantes
-app.get("/api/patients/:id/constantes", async (req, res) => {
-  try {
-    res.json(await sihAdapter.getConstantes(req.params.id));
-  } catch (e) {
-    res.status(502).json({ error: e.message });
-  }
-});
-
-// GET /api/patients/:id/imagerie
-app.get("/api/patients/:id/imagerie", async (req, res) => {
-  try {
-    res.json(await sihAdapter.getImagerie(req.params.id));
-  } catch (e) {
-    res.status(502).json({ error: e.message });
-  }
-});
-
-// GET /api/medicaments — formulaire medicamenteux de l'etablissement
-app.get("/api/medicaments", async (req, res) => {
-  try {
-    res.json(await sihAdapter.getMedicaments());
-  } catch (e) {
-    res.status(502).json({ error: e.message });
-  }
-});
-
-// GET /api/health — sonde Render + indique si l'IA est simulée
+// GET /api/health — sonde Render, et modèle de langage utilisé
 app.get("/api/health", (req, res) => {
-  res.json({ ok: true, demo: DEMO_MODE, model: DEMO_MODE ? null : GROQ_MODEL });
-});
-
-// ─── Réponses IA simulées (DEMO_MODE) ─────────────────────────────────────────
-const DEMO_DISCLAIMER = "Analyse assistée par IA — vérification clinique recommandée";
-
-// Extraction NLP sommaire par expressions régulières (même format JSON que le LLM)
-function demoParseNlp(phrase) {
-  const out = {};
-  const lower = phrase.toLowerCase();
-  const patient = phrase.match(/(?:patient[e]?|mme|m\.|mr|pour)\s+([A-ZÀ-Ý][\wÀ-ÿ'-]+)/);
-  if (patient) out.patient = patient[1];
-  if (/radio|scanner|irm|échograph|echograph|bilan/.test(lower)) out.action = "planifier";
-  else if (/transf/.test(lower)) out.action = "transfert";
-  else if (/allergie|signal/.test(lower)) out.action = "signaler";
-  else if (/stopp|arrêt|arret/.test(lower)) out.action = "stopper";
-  else if (/modifi/.test(lower)) out.action = "modifier";
-  else out.action = "prescrire";
-  const drug = phrase.match(/(?:\d+[.,]?\d*\s?(?:mg|g|ui|µg|mcg|ml)\s+(?:de |d')?)([A-Za-zÀ-ÿ-]+)/i);
-  if (drug) out.medicament = drug[1];
-  const dose = phrase.match(/\d+[.,]?\d*\s?(?:mg|g|ui|µg|mcg|ml)/i);
-  if (dose) out.dose = dose[0].replace(/\s+/g, "");
-  if (/per os|\bpo\b|oral/.test(lower)) out.voie = "Per os";
-  else if (/\biv\b|intraveineu/.test(lower)) out.voie = "IV";
-  else if (/\bim\b|intramuscul/.test(lower)) out.voie = "IM";
-  else if (/\bsc\b|sous-cutan|sous cutan/.test(lower)) out.voie = "SC";
-  const freq = phrase.match(/toutes les \d+\s?h|\d+\s?fois (?:par|\/) jour/i);
-  if (freq) out.frequence = freq[0];
-  const ch = phrase.match(/chambre\s+(\w+)/i);
-  if (ch) out.chambre = ch[1];
-  const exam = phrase.match(/(radiographie[^,.—]*|scanner[^,.—]*|irm[^,.—]*|échographie[^,.—]*)/i);
-  if (exam) out.examen = exam[1].replace(/\s+(?:en urgence|pour|chambre).*$/i, "").trim();
-  const allergie = phrase.match(/allergie à (?:la |l'|le )?([\wÀ-ÿ-]+)/i);
-  if (allergie) out.allergie = allergie[1];
-  out.priorite = /stat/.test(lower) ? "STAT" : /urgen/.test(lower) ? "urgente" : "normale";
-  return JSON.stringify(out);
-}
-
-const DEMO_ALERT_TEXT =
-  `${DEMO_DISCLAIMER}.\n\n` +
-  "**MODERE** : Peut-être une surveillance à prévoir selon la fonction rénale et les traitements en cours — " +
-  "vérifier les constantes et la biologie récentes avant administration.\n" +
-  "**FAIBLE** : Mode démonstration — cette vérification est simulée et ne reflète pas une analyse réelle du dossier.";
-
-const DEMO_CHAT_TEXT =
-  `${DEMO_DISCLAIMER}. ` +
-  "Ceci est une réponse simulée (mode démonstration, aucune clé IA configurée sur ce serveur). " +
-  "D'après le contexte fourni, je peux résumer le dossier du patient sélectionné, ses allergies connues, " +
-  "ses prescriptions en cours et ses dernières constantes. " +
-  "Je ne pose pas de diagnostic : toute hypothèse doit être vérifiée par le clinicien.";
-
-// Choisit la réponse simulée selon le prompt reçu (NLP JSON, alertes, ou texte libre)
-function demoCompletion(messages = []) {
-  const last = messages[messages.length - 1]?.content || "";
-  const system = messages.find(m => m.role === "system")?.content || "";
-  if (last.includes("assistant NLP médical")) {
-    const phrase = (last.match(/Phrase : "([\s\S]*)"\s*$/) || [])[1] || "";
-    return demoParseNlp(phrase);
-  }
-  if (system.includes("vérification des prescriptions")) return DEMO_ALERT_TEXT;
-  return DEMO_CHAT_TEXT;
-}
-
-// Route Groq NLP
-const GROQ_API_KEY = process.env.GROQ_API_KEY;
-// Modèle configurable sans toucher au code (liste : GET https://api.groq.com/openai/v1/models)
-const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
-// Les modèles gpt-oss raisonnent avant de répondre ; ce raisonnement consomme max_tokens.
-// "low" le garde court pour laisser la place à la réponse.
-const groqExtra = GROQ_MODEL.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : {};
-
-app.post("/api/claude", async (req, res) => {
-  if (DEMO_MODE) {
-    return res.json({ content: [{ text: demoCompletion(req.body.messages) }] });
-  }
-  try {
-    const { messages, max_tokens = 1000 } = req.body;
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${GROQ_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: GROQ_MODEL,
-        messages,
-        max_tokens,
-        temperature: 0.1,
-        ...groqExtra,
-      }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.choices?.[0]) {
-      const msg = data.error?.message || `Groq HTTP ${response.status}`;
-      return res.status(502).json({ error: msg });
-    }
-    res.json({ content: [{ text: data.choices[0].message.content }] });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// Route Groq SSE streaming (CHAT-03)
-app.post("/api/claude-stream", async (req, res) => {
-  res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Connection", "keep-alive");
-  res.flushHeaders(); // Send headers immediately — without this Express buffers and stream appears non-streaming
-
-  const { messages, max_tokens = 1000 } = req.body;
-
-  if (DEMO_MODE) {
-    // Même protocole que le flux Groq : un token par évènement, puis [DONE]
-    for (const token of demoCompletion(messages).match(/\S+\s*/g) || []) {
-      res.write(`data: ${token}\n\n`);
-      await new Promise(r => setTimeout(r, 25));
-    }
-    res.write("data: [DONE]\n\n");
-    return res.end();
-  }
-
-  let buffer = "";
-
-  try {
-    const groqRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${GROQ_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: GROQ_MODEL,
-        messages,
-        max_tokens,
-        temperature: 0.3,
-        stream: true,
-        ...groqExtra,
-      }),
-    });
-
-    // Erreur Groq (modèle inaccessible, clé invalide…) : la remonter au lieu d'un flux vide
-    if (!groqRes.ok) {
-      const err = await groqRes.json().catch(() => ({}));
-      res.write(`data: [ERROR] ${err.error?.message || `Groq HTTP ${groqRes.status}`}\n\n`);
-      return res.end();
-    }
-
-    const reader = groqRes.body.getReader();
-    const decoder = new TextDecoder();
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop(); // Retain incomplete trailing line (Pitfall 4 mitigation)
-      for (const line of lines) {
-        if (!line.startsWith("data: ")) continue;
-        const payload = line.slice(6).trim();
-        if (payload === "[DONE]") {
-          res.write("data: [DONE]\n\n");
-          res.end();
-          return;
-        }
-        try {
-          const json = JSON.parse(payload);
-          const token = json.choices?.[0]?.delta?.content;
-          if (token) res.write(`data: ${token}\n\n`);
-        } catch (_) { /* skip partial/malformed lines */ }
-      }
-    }
-    res.write("data: [DONE]\n\n");
-    res.end();
-  } catch (e) {
-    res.write(`data: [ERROR] ${e.message}\n\n`);
-    res.end();
-  }
+  res.json({ ok: true, backend: nlpV2.BACKEND, modele: nlpV2.MODELE });
 });
 
 // ─── Front React (build de production) — après toutes les routes /api ─────────

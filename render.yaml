@@ -8,10 +8,19 @@ services:
     startCommand: node server.js
     healthCheckPath: /api/health
     envVars:
+      # Pas d'Ollama sur Render : le modèle de langage passe par Groq
+      # (données fictives uniquement ; Doctor AI pseudonymise alors les identités)
+      - key: LLM_BACKEND
+        value: groq
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b
+      # Secret de signature des jetons, généré par Render au premier déploiement
+      - key: JWT_SECRET
+        generateValue: true
+      - key: NODE_ENV
+        value: production
       - key: SIH_ADAPTER
         value: local
       - key: CI

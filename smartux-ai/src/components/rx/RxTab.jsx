@@ -15,7 +15,7 @@
 
 import { useMemo } from "react";
 
-import { exportPDF } from "../../utils/pdf";
+import { exporterDocuments, categorie } from "../../utils/pdf";
 import { ACCENT, CARD, BORDER, MUTED, RED, AMBER, GREEN } from "../../constants/theme";
 import Badge from "../ui/Badge";
 
@@ -25,7 +25,14 @@ import Badge from "../ui/Badge";
  *   onUpdate:      (id: number, changes: object) => Promise<void>,
  * }} props
  */
-function RxTab({ prescriptions, onUpdate }) {
+function RxTab({ prescriptions, onUpdate, user = null }) {
+  // Une carte exporte le document entier de sa prescription : mêmes patient,
+  // date d'enregistrement et type (ordonnance / demande d'actes).
+  const exporterLot = (rx) => {
+    const type = categorie(rx);
+    exporterDocuments(prescriptions.filter((r) =>
+      r.patient_id === rx.patient_id && r.created_at === rx.created_at && categorie(r) === type), user, type);
+  };
   const now        = new Date();
   const THIRTY_MIN = 30 * 60 * 1000;
 
@@ -171,11 +178,13 @@ function RxTab({ prescriptions, onUpdate }) {
             </div>
           )}
           <div style={{ display: "flex", gap: 8 }}>
-            <button onClick={() => exportPDF(rx)} style={{
-              padding: "6px 14px", borderRadius: 8, border: `1px solid ${ACCENT}`,
-              background: "#fff", color: ACCENT, fontSize: 12, fontWeight: 600,
-              cursor: "pointer", fontFamily: "'DM Sans', sans-serif",
-            }}>Exporter PDF</button>
+            {!rx.is_cancelled && (
+              <button onClick={() => exporterLot(rx)} style={{
+                padding: "6px 14px", borderRadius: 8, border: `1px solid ${ACCENT}`,
+                background: "#fff", color: ACCENT, fontSize: 12, fontWeight: 600,
+                cursor: "pointer", fontFamily: "'DM Sans', sans-serif",
+              }}>{categorie(rx) === "ordonnance" ? "Ordonnance (PDF)" : "Demande d'actes (PDF)"}</button>
+            )}
             {!rx.is_validated && !rx.is_cancelled && (
               <>
                 <button

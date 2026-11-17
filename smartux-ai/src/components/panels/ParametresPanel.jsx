@@ -5,8 +5,10 @@
 //  Props forwarded from the root component via localStorage-backed callbacks.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { useState, useEffect } from "react";
 import { ACCESS_PERMISSIONS, PERM_LABELS } from "../../database";
 import { ACCENT, CARD, BORDER, MUTED, GREEN } from "../../constants/theme";
+import { API_BASE } from "../../api/client";
 
 /**
  * @param {{
@@ -18,6 +20,12 @@ import { ACCENT, CARD, BORDER, MUTED, GREEN } from "../../constants/theme";
  * }} props
  */
 function ParametresPanel({ user, fontSize, setFontSize, density, setDensity }) {
+  // Moteur et modèle de langage réellement utilisés par le serveur
+  const [llm, setLlm] = useState(null);
+  useEffect(() => {
+    fetch(`${API_BASE}/api/health`).then((r) => r.json()).then(setLlm).catch(() => {});
+  }, []);
+
   if (!user) return null;
 
   const perms = ACCESS_PERMISSIONS[user.access_level] || [];
@@ -152,7 +160,7 @@ function ParametresPanel({ user, fontSize, setFontSize, density, setDensity }) {
           <tbody>
             {[
               ["URL API",       window.location.origin],
-              ["Modèle LLM",    "Groq (variable GROQ_MODEL)"],
+              ["Modèle LLM",    llm ? `${llm.modele} — ${llm.backend === "groq" ? "Groq (cloud)" : "local (Ollama)"}` : "…"],
               ["Projet",        "SILLAGE — CRIStAL × Centrale Lille"],
               ["Version",       "1.0.0"],
               ["Environnement", "Développement"],

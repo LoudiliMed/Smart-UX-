@@ -1,211 +1,169 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  API CLIENT
-//  All HTTP calls to the Express backend (server.js).
-//  Centralising them here makes it easy to swap the base URL or auth headers.
-//  Empty base = same origin (production build served by Express, or CRA proxy in dev).
+//  Tous les appels HTTP vers le backend Express (server.js).
+//  Base vide = même origine (build servi par Express, ou proxy CRA en dev).
+//
+//  Authentification : access token JWT (15 min) en sessionStorage, refresh
+//  token dans un cookie httpOnly. apiFetch() renouvelle le jeton en silence
+//  sur un 401, puis signale la fin de session si le renouvellement échoue.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const API_BASE = process.env.REACT_APP_API_URL || "";
 
-// ── Safety disclaimer injected/verified on every AI response ─────────────────
-//  SAFE-02: dual-layer enforcement — layer 1 is the system prompt,
-//  layer 2 (below) prepends the disclaimer if the model omits it.
-export const DISCLAIMER = "Analyse assistée par IA — vérification clinique recommandée";
+// ── Jeton d'accès ─────────────────────────────────────────────────────────────
+const TOKEN_KEY = "sillage_jwt";
 
-// ── Authentication ────────────────────────────────────────────────────────────
-export async function authLogin(login, password) {
-  const res = await fetch(`${API_BASE}/api/auth`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ login, password }),
+export const getToken   = ()  => sessionStorage.getItem(TOKEN_KEY);
+export const setToken   = (t) => sessionStorage.setItem(TOKEN_KEY, t);
+export const clearToken = ()  => sessionStorage.removeItem(TOKEN_KEY);
+
+const authHeader = () => (getToken() ? { Authorization: `Bearer ${getToken()}` } : {});
+
+// ── Fin de session — callback enregistré par le composant racine ─────────────
+let _onSessionExpired = null;
+export const onSessionExpired = (cb) => { _onSessionExpired = cb; };
+
+/** Renouvelle l'access token grâce au cookie httpOnly refresh_token. */
+async function refreshAccessToken() {
+  const res = await fetch(`${API_BASE}/api/refresh`, { method: "POST", credentials: "include" });
+  if (!res.ok) throw new Error("refresh_failed");
+  const { access_token } = await res.json();
+  setToken(access_token);
+}
+
+/** fetch authentifié : jeton ajouté, renouvellement silencieux sur 401. */
+export async function apiFetch(url, options = {}, _isRetry = false) {
+  const res = await fetch(url, {
+    ...options,
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...authHeader(), ...(options.headers || {}) },
   });
-  const data = await res.json();
-  if (!res.ok) return { error: data.error || "Erreur d'authentification." };
-  return { user: data.user };
-}
-
-// ── NLP parsing  (non-streaming) ─────────────────────────────────────────────
-//  Sends raw medical text → Groq LLM → returns structured JSON object.
-export async function parseWithClaude(text) {
-  try {
-    const res = await fetch(`${API_BASE}/api/claude`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "claude-sonnet-4-5",
-        max_tokens: 1000,
-        messages: [
-          {
-            role: "user",
-            content: `Tu es un assistant NLP médical pour le système SILLAGE. Analyse la phrase suivante saisie par un personnel hospitalier et extrais les données structurées en JSON.
-
-Le JSON doit contenir uniquement les champs pertinents parmi :
-patient, action, medicament, dose, voie, frequence, diagnostic, examen, allergie, note, service, priorite, chambre.
-
-Règles :
-- "voie" : Per os | IV | IM | SC | Inhalé | Topique
-- "priorite" : normale | urgente | STAT
-- "action" : prescrire | stopper | modifier | transfert | signaler | planifier
-- Ne renvoie QUE le JSON, sans backticks ni explication.
-
-Phrase : "${text}"`,
-          },
-        ],
-      }),
-    });
-
-    const data = await res.json();
-    if (!res.ok) {
-      return { erreur: data.error || `Serveur ${res.status}` };
+  if (res.status === 401 && !_isRetry) {
+    try {
+      await refreshAccessToken();
+      return apiFetch(url, options, true);
+    } catch {
+      clearToken();
+      if (_onSessionExpired) _onSessionExpired();
+      const err = new Error("Session expirée — reconnectez-vous");
+      err.code = "SESSION_EXPIRED";
+      throw err;
     }
-
-    const raw   = data.content?.[0]?.text || "{}";
-    const clean = raw.replace(/```json|```/g, "").trim();
-    return JSON.parse(clean);
-  } catch (e) {
-    return { erreur: "Impossible de parser la réponse IA", raw: e.message };
   }
+  return res;
 }
 
-// ── Clinical AI chat  (non-streaming, used by the alert system) ───────────────
-//  Sends a system prompt + conversation history → returns full assistant reply.
-//  SAFE-02: prepends DISCLAIMER if the model forgets it (model-drift protection).
-export async function callAIChat(systemPrompt, userMessage, history = []) {
+// ── Authentification ──────────────────────────────────────────────────────────
+//  Toutes renvoient { user } ou { error } et mémorisent le jeton en cas de succès.
+
+async function connexion(url, corps) {
   try {
-    const messages = [
-      { role: "system", content: systemPrompt },
-      ...history,
-      { role: "user", content: userMessage },
-    ];
-
-    const res = await fetch(`${API_BASE}/api/claude`, {
+    const res = await fetch(`${API_BASE}${url}`, {
       method: "POST",
+      credentials: "include",   // reçoit le cookie refresh_token httpOnly
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "claude-sonnet-4-5",
-        max_tokens: 2000,
-        messages,
-      }),
+      body: JSON.stringify(corps),
     });
-
-    if (!res.ok) throw new Error(`AI API error: ${res.status}`);
-
-    const data = await res.json();
-    const text = data.content?.[0]?.text || "";
-
-    // Layer 2 failsafe: prepend disclaimer if the model omits it
-    if (!text.includes(DISCLAIMER)) return `${DISCLAIMER}\n\n${text}`;
-    return text;
-  } catch (error) {
-    console.error("callAIChat error:", error);
-    throw error;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { error: data.error || "Erreur d'authentification." };
+    setToken(data.access_token);
+    return { user: data.user };
+  } catch {
+    return { error: "Serveur injoignable." };
   }
 }
 
-// ── Face-descriptor "database" ────────────────────────────────────────────────
-//  Descriptors are synced to the server (face_descriptors table) and mirrored
-//  to localStorage so biometrics keep working offline.
-//  A descriptor is a 128-float embedding — never an image.
-const FACE_LS_KEY = "smartux_face_descriptors";
+/** Identifiant (nom, prénom ou n° employé) + mot de passe. */
+export const authLogin = (login, password) => connexion("/api/auth", { login, password });
 
-function lsReadFaces() {
-  try { return JSON.parse(localStorage.getItem(FACE_LS_KEY) || "[]"); }
-  catch { return []; }
-}
-function lsWriteFaces(list) {
-  localStorage.setItem(FACE_LS_KEY, JSON.stringify(list));
+/** Visage : le descripteur calculé par la caméra est comparé CÔTÉ SERVEUR. */
+export const authVisage = (descriptor) => connexion("/api/auth/visage", { descriptor });
+
+/** Badge RFID simulé (prototype, sans lecteur physique). */
+export const authBadge = (staffId) => connexion("/api/login/simulate", { staff_id: staffId });
+
+/** Déconnexion : invalide le refresh token côté serveur et efface le jeton local. */
+export async function logout() {
+  try {
+    await fetch(`${API_BASE}/api/logout`, { method: "POST", credentials: "include" });
+  } catch { /* on déconnecte quand même localement */ }
+  clearToken();
 }
 
-/** Returns [{ staff_id, employee_number, descriptor:number[], enrolled_at }]. */
+// ── Enrôlement facial (authentifié) ───────────────────────────────────────────
+//  Un descripteur = vecteur de 128 valeurs, jamais une image. Les gabarits
+//  restent sur le serveur : la liste ne contient que les personnes enrôlées.
+
+/** [{ staff_id, employee_number, enrolled_at }] — vide si non connecté. */
 export async function fetchFaceDescriptors() {
   try {
-    const res = await fetch(`${API_BASE}/api/faces`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    lsWriteFaces(data); // keep local copy in sync
-    return data;
+    const res = await apiFetch(`${API_BASE}/api/faces`);
+    return res.ok ? res.json() : [];
   } catch {
-    return lsReadFaces();
+    return [];
   }
 }
 
-/** Enrol (or re-enrol) a staff member's face. Mirrors to localStorage. */
-export async function saveFaceDescriptor({ staff_id, employee_number, descriptor }) {
-  const record = { staff_id, employee_number, descriptor, enrolled_at: new Date().toISOString() };
-  const list = lsReadFaces().filter(f => f.staff_id !== staff_id);
-  lsWriteFaces([...list, record]);
-  try {
-    await fetch(`${API_BASE}/api/faces`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ staff_id, employee_number, descriptor }),
-    });
-  } catch { /* server unreachable — localStorage already updated */ }
+/** Enrôle (ou remplace) le visage du soignant connecté ; un admin peut préciser staff_id. */
+export async function saveFaceDescriptor({ staff_id, descriptor }) {
+  const res = await apiFetch(`${API_BASE}/api/faces`, {
+    method: "POST",
+    body: JSON.stringify({ staff_id, descriptor }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Enrôlement refusé (${res.status})`);
+  }
 }
 
-/** Remove a staff member's enrolled face from both stores. */
 export async function deleteFaceDescriptor(staff_id) {
-  lsWriteFaces(lsReadFaces().filter(f => f.staff_id !== staff_id));
-  try {
-    await fetch(`${API_BASE}/api/faces/${staff_id}`, { method: "DELETE" });
-  } catch { /* server unreachable */ }
+  await apiFetch(`${API_BASE}/api/faces/${staff_id}`, { method: "DELETE" });
 }
 
-// ── localStorage helpers for offline persistence ─────────────────────────────
-const LS_KEY = "smartux_prescriptions";
+// ── Write out — le LLM extrait, le serveur décide ────────────────────────────
 
-function getLocalPrescriptions() {
-  try {
-    return JSON.parse(localStorage.getItem(LS_KEY) || "[]");
-  } catch { return []; }
+async function postNLP(url, body) {
+  const res  = await apiFetch(`${API_BASE}${url}`, { method: "POST", body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `Serveur ${res.status}`);
+    err.status  = res.status;
+    err.details = data;
+    throw err;
+  }
+  return data;
 }
 
-function setLocalPrescriptions(rxList) {
-  localStorage.setItem(LS_KEY, JSON.stringify(rxList));
-}
+/**
+ * Analyse une phrase, ou une réponse à la question en cours si `etat` et
+ * `question` sont fournis. Renvoie ordres, alertes, questions et le nouvel état.
+ */
+export const analyserNLP = (texte, contexte = {}, etat = null, question = null) =>
+  postNLP("/api/nlp/v2", { texte, contexte, etat, question });
 
-// ── Prescription REST helpers ─────────────────────────────────────────────────
+/** Analyse IA du dossier pour l'ordonnance en cours (alertes complémentaires, non bloquantes). */
+export const analyseIA = (etat, contexte = {}) =>
+  postNLP("/api/nlp/v2/analyse-ia", { etat, contexte });
+
+/** Valide le récapitulatif : le serveur recontrôle tout puis enregistre les lignes. */
+export const validerNLP = (etat, contexte = {}, confirmer_alertes = false) =>
+  postNLP("/api/nlp/v2/valider", { etat, contexte, confirmer_alertes });
+
+// ── Prescriptions ─────────────────────────────────────────────────────────────
 
 export async function fetchPrescriptions() {
-  try {
-    const res = await fetch(`${API_BASE}/api/prescriptions`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    setLocalPrescriptions(data);  // sync local cache on success
-    return data;
-  } catch {
-    // Server unreachable — fall back to localStorage
-    return getLocalPrescriptions();
-  }
+  const res = await apiFetch(`${API_BASE}/api/prescriptions`);
+  if (!res.ok) throw new Error(`Erreur ${res.status}`);
+  return res.json();
 }
 
 export async function savePrescription(rx) {
-  // Always persist locally first (survives server downtime)
-  const local = getLocalPrescriptions();
-  const idx = local.findIndex(r => r.prescription_id === rx.prescription_id);
-  if (idx >= 0) local[idx] = rx; else local.unshift(rx);
-  setLocalPrescriptions(local);
-
-  // Then try server
-  await fetch(`${API_BASE}/api/prescriptions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(rx),
-  });
+  const res = await apiFetch(`${API_BASE}/api/prescriptions`, { method: "POST", body: JSON.stringify(rx) });
+  if (!res.ok) throw new Error(`Erreur ${res.status}`);
 }
 
+/** Champs modifiables : is_validated, is_cancelled, validated_at, echeance, priorite, notes. */
 export async function patchPrescription(id, changes) {
-  // Update local cache
-  const local = getLocalPrescriptions();
-  const idx = local.findIndex(r => r.prescription_id === id);
-  if (idx >= 0) {
-    local[idx] = { ...local[idx], ...changes };
-    setLocalPrescriptions(local);
-  }
-
-  await fetch(`${API_BASE}/api/prescriptions/${id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(changes),
-  });
+  const res = await apiFetch(`${API_BASE}/api/prescriptions/${id}`, { method: "PATCH", body: JSON.stringify(changes) });
+  if (!res.ok) throw new Error(`Erreur ${res.status}`);
 }

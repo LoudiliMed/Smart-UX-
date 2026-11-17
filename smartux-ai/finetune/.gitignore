@@ -1,0 +1,7 @@
+# Données générées (reproductibles via generate_dataset.py)
+data/
+# Poids et exports volumineux
+*.gguf
+outputs/
+sillage-nlp-gguf/
+__pycache__/

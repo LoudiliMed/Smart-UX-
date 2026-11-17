@@ -5,9 +5,9 @@
 //    • Authentication gate (delegates to BioBot)
 //    • Top-bar with brand, tab navigation, clock, user chip, "Doctor AI" toggle
 //    • Sub-tab navigation (Dossier / Observations / Imagerie / Paramètres)
-//    • Shared prescriptions store (loaded from SQLite via REST, written by NLPBot)
+//    • Shared prescriptions store (loaded from SQLite via REST, written by WriteOut)
 //    • User display preferences (font-size / density, persisted to localStorage)
-//    • Routing between NLPBot, RxTab, and the four panel components
+//    • Routing between WriteOut, RxTab, and the four panel components
 //    • Chat drawer (ChatPanel in a fixed side-panel)
 //
 //  All heavy logic lives in the imported child modules.
@@ -20,7 +20,7 @@ import { DB_PATIENTS }                         from "./database";
 import { ACCENT, ACCENT2, BG, CARD, BORDER, MUTED, GREEN } from "./constants/theme";
 
 // ── API helpers ───────────────────────────────────────────────────────────────
-import { fetchPrescriptions, patchPrescription } from "./api/client";
+import { fetchPrescriptions, patchPrescription, logout, onSessionExpired, getToken } from "./api/client";
 
 // ── UI atoms ──────────────────────────────────────────────────────────────────
 import Icon     from "./components/ui/Icon";
@@ -28,7 +28,7 @@ import LiveClock from "./components/ui/LiveClock";
 
 // ── Feature components ────────────────────────────────────────────────────────
 import BioBot           from "./components/auth/BioBot";
-import NLPBot           from "./components/nlp/NLPBot";
+import WriteOut         from "./components/nlp/WriteOut";
 import RxTab            from "./components/rx/RxTab";
 import { ChatPanel }    from "./components/chat/ChatPanel";
 import DossierPanel     from "./components/panels/DossierPanel";
@@ -83,17 +83,17 @@ export default function SmartUXBots() {
   const [authenticatedUser, setAuthenticatedUser] = useState(() => {
     try {
       const saved = sessionStorage.getItem("sillage_user");
-      return saved ? JSON.parse(saved) : null;
+      return saved && getToken() ? JSON.parse(saved) : null;
     } catch { return null; }
   });
   const [activeTab,    setActiveTab]    = useState("nlp");
   const [activeSubTab, setActiveSubTab] = useState(null);
   const [chatOpen,     setChatOpen]     = useState(false);
 
-  // Shared prescriptions store — written by NLPBot, read by RxTab & DossierPanel
+  // Shared prescriptions store — written by WriteOut, read by RxTab & DossierPanel
   const [prescriptions, setPrescriptions] = useState([]);
 
-  // Selected patient context — updated when NLPBot resolves a patient name
+  // Selected patient context — updated when WriteOut resolves a patient name
   const [selectedPatientId, setSelectedPatientId] = useState(null);
   const selectedPatient = DB_PATIENTS.find(p => p.patient_id === selectedPatientId) || null;
 
@@ -116,19 +116,25 @@ export default function SmartUXBots() {
     localStorage.setItem("pref_density", val);
   }, []);
 
-  // Apply persisted font-size on mount
+  // Apply persisted font-size on mount + register session-expiry handler
   useEffect(() => {
     document.body.style.fontSize = fontSize + "px";
+    // Si le refresh token expire, on remet l'utilisateur sur l'écran de login
+    onSessionExpired(() => {
+      sessionStorage.removeItem("sillage_user");
+      setAuthenticatedUser(null);
+    });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Load prescriptions from SQLite on mount
+  // Load prescriptions from SQLite once authenticated (the API requires a token)
   useEffect(() => {
+    if (!authenticatedUser) return;
     fetchPrescriptions()
       .then(data => setPrescriptions(data))
       .catch(() => {}); // server may not be running yet — fail silently
-  }, []);
+  }, [authenticatedUser]);
 
-  // Called by NLPBot when a prescription is confirmed and saved
+  // Called by WriteOut when a prescription is confirmed and saved
   const addPrescription = useCallback((rx) => {
     setPrescriptions(prev => [rx, ...prev]);
   }, []);
@@ -147,7 +153,9 @@ export default function SmartUXBots() {
     setAuthenticatedUser(user);
   }, []);
 
-  const handleLogout = useCallback(() => {
+  // Déconnexion : refresh token invalidé côté serveur, puis retour à l'écran de login
+  const handleLogout = useCallback(async () => {
+    await logout();
     sessionStorage.removeItem("sillage_user");
     setAuthenticatedUser(null);
   }, []);
@@ -318,12 +326,27 @@ export default function SmartUXBots() {
                 </span>
               </div>
               {/* Logout */}
-              <button onClick={handleLogout} style={{
-                background: "none", border: "none", cursor: "pointer",
-                padding: "4px 8px", borderRadius: 6,
-                color: "rgba(255,255,255,.5)", fontSize: 11, fontWeight: 600,
-                fontFamily: "'DM Sans', sans-serif",
-              }} title="Se déconnecter">✕</button>
+              <button
+                onClick={handleLogout}
+                style={{
+                  display: "flex", alignItems: "center", gap: 5,
+                  background: "rgba(255,255,255,.1)", border: "1px solid rgba(255,255,255,.2)",
+                  cursor: "pointer", padding: "5px 10px", borderRadius: 7,
+                  color: "rgba(255,255,255,.85)", fontSize: 11, fontWeight: 600,
+                  fontFamily: "'DM Sans', sans-serif", transition: "background .15s",
+                }}
+                onMouseEnter={e => e.currentTarget.style.background = "rgba(255,80,80,.35)"}
+                onMouseLeave={e => e.currentTarget.style.background = "rgba(255,255,255,.1)"}
+                title="Se déconnecter"
+              >
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+                  <polyline points="16 17 21 12 16 7"/>
+                  <line x1="21" y1="12" x2="9" y2="12"/>
+                </svg>
+                Déconnexion
+              </button>
             </div>
           </div>
         </div>
@@ -398,15 +421,16 @@ export default function SmartUXBots() {
             )}
             <div className="tab-content" key={activeTab}>
               {activeTab === "nlp" && (
-                <NLPBot
+                <WriteOut
                   onPrescription={addPrescription}
                   onPatientResolved={setSelectedPatientId}
+                  onOuvrirChat={() => setChatOpen(true)}
                   patient={selectedPatient}
-                  prescriptions={prescriptions.filter(r => r.patient_id === selectedPatientId)}
+                  user={authenticatedUser}
                 />
               )}
               {activeTab === "rx" && (
-                <RxTab prescriptions={prescriptions} onUpdate={updatePrescription} />
+                <RxTab prescriptions={prescriptions} onUpdate={updatePrescription} user={authenticatedUser} />
               )}
             </div>
           </>

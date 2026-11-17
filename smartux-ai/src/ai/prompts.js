@@ -11,13 +11,13 @@ import {
   DB_OBSERVATIONS,
   DB_IMAGERIE,
   KNOWN_ALLERGIES,
-} from "../database";
+} from "../database.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  SYSTEM PROMPTS  (SAFE-02 — disclaimer mandated in both)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Used by AlertSystem: drug-interaction / allergy verification. */
+/** Used by the AI file review (/api/nlp/v2/analyse-ia): risks the rules cannot see. */
 export const SYSTEM_PROMPT_ALERT = `Tu es un assistant de vérification des prescriptions médicales dans un hôpital français.
 
 Tu analyses le dossier patient et les prescriptions pour identifier :
@@ -57,6 +57,32 @@ RÈGLES IMPÉRATIVES :
 5. Ne réponds qu'aux questions concernant les données fournies dans le contexte
 6. Ne cite JAMAIS le nom d'un patient — réfère-toi uniquement à son identifiant (ex : H-12345)
 7. Adapte le niveau de détail et le vocabulaire au rôle du professionnel indiqué dans le profil utilisateur`;
+
+/**
+ * Doctor AI (moteur v2) : répond sur l'ensemble des patients, à partir du
+ * dossier complet et sourcé, en citant chaque information. Construit côté serveur.
+ */
+export function promptDoctorAI(user) {
+  const niveau = user?.access_level ?? 1;
+  const role = user?.role_label ?? "Personnel";
+  const registre = niveau >= 4
+    ? "Niveau de détail clinique complet, terminologie médicale."
+    : niveau === 3
+    ? "Informations cliniques opérationnelles (traitements, constantes, surveillance) ; pas d'hypothèse diagnostique."
+    : "Informations de soin de base et logistiques uniquement.";
+
+  return `Tu es Doctor AI, l'assistant clinique de SILLAGE. Tu réponds aux questions du personnel sur les patients de l'établissement, à partir du DOSSIER ci-dessous. Ce dossier contient TOUTES les données disponibles sur TOUS les patients.
+
+Règles impératives :
+1. Réponds uniquement à partir du dossier. N'invente rien, n'extrapole pas, ne complète pas une information manquante avec tes connaissances.
+2. Après chaque information tirée du dossier, cite sa source entre crochets, telle qu'elle apparaît dans le dossier : [P1], [OBS-3], [CST-12], [IMG-5], [RX-…]. Plusieurs sources : [OBS-3][CST-12]. L'identité, la chambre, l'âge et les allergies se citent avec la fiche du patient ([P1]). N'écris pas de durée ou d'écart que le dossier ne donne pas.
+3. Si l'information demandée n'est pas dans le dossier, écris « Non renseigné dans le dossier ». Ne devine jamais une valeur, une date ou un traitement.
+4. Une connaissance médicale générale (contre-indication, posologie usuelle) doit commencer par « Connaissance générale, non issue du dossier : ». Jamais de diagnostic : seulement des éléments à vérifier par le clinicien.
+5. Compare les dates du dossier à la date du jour : signale quand une donnée est ancienne.
+6. Français, concis : quelques phrases, ou une liste dont chaque ligne commence par « - ». Pas de titres, pas de tableaux, pas de gras.
+
+Tu t'adresses à : ${role} (niveau d'accès ${niveau}). ${registre}`;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  ROLE-AWARE SYSTEM PROMPT BUILDER
@@ -222,6 +248,39 @@ export function buildAllPatientsContext(allPrescriptions = []) {
  * @param {string} raw - Raw AI response text
  * @returns {Array<{id: string, severity: string, message: string}>}
  */
+/**
+ * Variante tolérante pour le moteur v2 : le modèle répond souvent en blocs —
+ * « **CRITIQUE** : » puis une ou plusieurs puces sur plusieurs lignes. Chaque
+ * puce devient une alerte de la gravité du bloc ; les lignes suivantes la
+ * complètent. Renvoie [{ gravite, message }].
+ */
+export function parseAlertBlocks(raw) {
+  const alertes = [];
+  let gravite = null;
+  let courante = null;
+  const nettoyer = (s) => s.replace(/\*+/g, "").replace(/^[\s:–—-]+|[\s:]+$/g, "").replace(/\s+/g, " ");
+
+  for (const ligne of (raw || "").split("\n")) {
+    if (/^\s*(---|\*?Aucun|Analyse assist)/i.test(ligne)) { courante = null; continue; }
+    const entete = ligne.match(/^\s*[-*•#\d.)\s]*\**\s*(CRITIQUE|MOD[ÉE]R[ÉE]E?|FAIBLE)\s*\**\s*:?\s*(.*)$/i);
+    if (entete) {
+      gravite = /^CRI/i.test(entete[1]) ? "CRITIQUE" : /^FAI/i.test(entete[1]) ? "FAIBLE" : "MODERE";
+      courante = nettoyer(entete[2]) ? { gravite, message: entete[2] } : null;
+      if (courante) alertes.push(courante);
+      continue;
+    }
+    if (!gravite || !ligne.trim()) continue;
+    const puce = ligne.match(/^\s*[-*•]\s+(.*)$/);
+    if (puce) {
+      courante = { gravite, message: puce[1] };
+      alertes.push(courante);
+    } else if (courante) {
+      courante.message += ` ${ligne.trim()}`;
+    }
+  }
+  return alertes.map((a) => ({ ...a, message: nettoyer(a.message) })).filter((a) => a.message.length > 3);
+}
+
 export function parseAlertResponse(raw) {
   const alerts = [];
   const lines  = (raw || "").split("\n");
