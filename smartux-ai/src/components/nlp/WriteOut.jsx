@@ -11,7 +11,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useState, useRef, useEffect } from "react";
-import { analyserNLP, validerNLP, analyseIA } from "../../api/client";
+import { analyserNLP, validerNLP, analyseIA, completerNLP } from "../../api/client";
 import { exporterDocuments, categorie } from "../../utils/pdf";
 import { ACCENT, ACCENT2, CARD, BORDER, MUTED, RED, AMBER, GREEN } from "../../constants/theme";
 import AutocompleteInput from "../ui/AutocompleteInput";
@@ -53,8 +53,50 @@ function provenance(o) {
   return notes;
 }
 
-function LigneOrdonnance({ o, numero }) {
+/** Champs qu'on peut remplir directement dans la ligne (miroir de CHAMPS_SAISISSABLES du pipeline). */
+const SAISISSABLES = new Set([
+  "medicament", "dose", "voie", "frequence", "duree", "indication", "examen", "lateralite", "service", "allergene",
+]);
+const cleSaisie = (index, champ) => `${index}|${champ}`;
+
+const styleCase = {
+  background: AMBER + "26", color: "#92400E", borderRadius: 4,
+  padding: "1px 6px", fontWeight: 600, fontSize: 13, whiteSpace: "nowrap",
+};
+
+/** Case « à préciser » : un champ de saisie, avec les valeurs officielles proposées si elles existent. */
+function CaseAPreciser({ o, s, valeur, erreur, onChange, onValider }) {
+  const idListe = `sugg-${o.index}-${s.manquant}`;
+  const suggestions = o.suggestions?.[s.manquant] || [];
+  const largeur = Math.max(s.texte.length, (valeur || "").length) + 2;
+  return (
+    <>
+      <input
+        value={valeur || ""}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onValider(); } }}
+        placeholder={s.texte}
+        aria-label={s.texte}
+        title={erreur || (suggestions.length ? "Saisissez ou choisissez une valeur, puis Entrée" : "Saisissez la valeur, puis Entrée")}
+        list={suggestions.length ? idListe : undefined}
+        style={{
+          ...styleCase, width: `${largeur}ch`, maxWidth: "100%", fontFamily: "inherit", outline: "none",
+          border: `1.5px ${valeur ? "solid" : "dashed"} ${erreur ? RED : AMBER}`,
+          background: valeur ? "#fff" : styleCase.background, color: erreur ? RED : valeur ? "#1E293B" : "#92400E",
+        }}
+      />
+      {suggestions.length > 0 && (
+        <datalist id={idListe}>{suggestions.map((v) => <option key={v} value={v} />)}</datalist>
+      )}
+    </>
+  );
+}
+
+function LigneOrdonnance({ o, numero, saisie }) {
   const notes = provenance(o);
+  const erreurs = saisie
+    ? o.manquants.map((c) => saisie.erreurs[cleSaisie(o.index, c)]).filter(Boolean)
+    : [];
   return (
     <div style={{ display: "flex", gap: 12, padding: "10px 0", borderTop: numero > 1 ? `1px dashed ${BORDER}` : "none" }}>
       <span style={{ flexShrink: 0, width: 22, height: 22, borderRadius: "50%", background: ACCENT + "12",
@@ -62,12 +104,20 @@ function LigneOrdonnance({ o, numero }) {
         {numero}
       </span>
       <div style={{ flex: 1 }}>
-        <div style={{ fontSize: 14.5, lineHeight: 1.55, color: "#1E293B" }}>
-          {o.redaction.map((s, i) => s.manquant ? (
-            <span key={i} style={{ background: AMBER + "26", color: "#92400E", borderRadius: 4,
-              padding: "1px 6px", fontWeight: 600, fontSize: 13, whiteSpace: "nowrap" }}>{s.texte}</span>
-          ) : <span key={i}>{s.texte}</span>)}
+        <div style={{ fontSize: 14.5, lineHeight: 1.9, color: "#1E293B" }}>
+          {o.redaction.map((s, i) => {
+            if (!s.manquant) return <span key={i}>{s.texte}</span>;
+            if (!saisie || !SAISISSABLES.has(s.manquant)) return <span key={i} style={styleCase}>{s.texte}</span>;
+            const cle = cleSaisie(o.index, s.manquant);
+            return (
+              <CaseAPreciser key={i} o={o} s={s} valeur={saisie.valeurs[cle]} erreur={saisie.erreurs[cle]}
+                onChange={(v) => saisie.modifier(cle, v)} onValider={saisie.valider} />
+            );
+          })}
         </div>
+        {erreurs.length > 0 && (
+          <div style={{ fontSize: 11.5, color: RED, marginTop: 2 }}>{erreurs.join(" · ")}</div>
+        )}
         {notes.length > 0 && (
           <div style={{ fontSize: 11.5, color: MUTED, marginTop: 3 }}>{notes.join(" · ")}</div>
         )}
@@ -145,7 +195,26 @@ function BlocAnalyseIA({ ia }) {
 }
 
 /** L'analyse présentée comme une ordonnance (brouillon tant qu'il manque quelque chose). */
-function Ordonnance({ r, active, user, ia }) {
+function Ordonnance({ r, active, user, ia, onCompleter, occupe }) {
+  // Valeurs tapées dans les cases ; une saisie refusée reste affichée, en rouge
+  const initiales = () => Object.fromEntries((r.erreurs_saisie || []).map((e) => [cleSaisie(e.index, e.champ), e.texte]));
+  const [valeurs, setValeurs] = useState(initiales);
+  useEffect(() => { setValeurs(initiales()); }, [r]); // eslint-disable-line react-hooks/exhaustive-deps
+  const erreurs = Object.fromEntries((r.erreurs_saisie || [])
+    .filter((e) => valeurs[cleSaisie(e.index, e.champ)] === e.texte)
+    .map((e) => [cleSaisie(e.index, e.champ), e.message]));
+  const remplies = Object.entries(valeurs).filter(([, v]) => v?.trim());
+  const valider = () => {
+    if (occupe || !remplies.length) return;
+    onCompleter(remplies.map(([cle, texte]) => {
+      const [index, champ] = cle.split("|");
+      return { index: Number(index), champ, texte };
+    }));
+  };
+  const saisie = active && onCompleter
+    ? { valeurs, erreurs, valider, modifier: (cle, v) => setValeurs((x) => ({ ...x, [cle]: v })) }
+    : null;
+
   if (!active) {
     return (
       <div style={{ alignSelf: "flex-start", fontSize: 12, color: MUTED, fontStyle: "italic" }}>
@@ -186,8 +255,16 @@ function Ordonnance({ r, active, user, ia }) {
 
       <div style={{ padding: "10px 16px 6px" }}>
         <BlocAlertes alertes={r.alertes} />
+        {r.ordres.map((o, i) => <LigneOrdonnance key={o.index} o={o} numero={i + 1} saisie={saisie} />)}
+        {saisie && remplies.length > 0 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "4px 0 8px" }}>
+            <Btn onClick={valider} disabled={occupe} style={{ padding: "6px 14px", fontSize: 12 }}>
+              Compléter l'ordonnance
+            </Btn>
+            <span style={{ fontSize: 11.5, color: MUTED }}>ou Entrée dans une case</span>
+          </div>
+        )}
         <BlocAnalyseIA ia={ia} />
-        {r.ordres.map((o, i) => <LigneOrdonnance key={o.index} o={o} numero={i + 1} />)}
       </div>
 
       {rejetes.length > 0 && (
@@ -212,12 +289,12 @@ export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirCh
   const contexte = { patient_id: patient?.patient_id ?? null };
 
   // ── Analyse IA du dossier, en arrière-plan ──────────────────────────────────
-  //  Relancée seulement quand le patient ou les lignes médicamenteuses changent
-  //  (pas à chaque réponse sur une indication d'examen, par exemple).
+  //  Lancée seulement sur une ordonnance complète (pas sur chaque brouillon), puis
+  //  relancée si le patient ou les lignes médicamenteuses changent.
   const [ia, setIa] = useState(null);
   const iaRequete = useRef(0);
   const medicaments = courant?.ordres.filter((o) => ["prescrire", "modifier", "arreter"].includes(o.type)) || [];
-  const cleIA = courant?.patient.statut === "ok" && medicaments.length
+  const cleIA = courant?.pret && courant.patient.statut === "ok" && medicaments.length
     ? `${courant.patient.patient.patient_id}|${medicaments.map((o) => o.phrase).join("|")}`
     : null;
 
@@ -236,8 +313,8 @@ export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirCh
     return () => clearTimeout(minuteur);
   }, [cleIA]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const iaCritique = ia?.statut === "ok" && ia.alertes.some((a) => a.gravite === "CRITIQUE");
-  const aConfirmer = !!courant?.bloquant || iaCritique;
+  // Seules les règles peuvent bloquer : l'analyse IA reste un complément (le serveur plafonne sa gravité)
+  const aConfirmer = !!courant?.bloquant;
   const question = courant?.questions?.[0] || null;
   const ajouter  = (m) => setFil((f) => [...f, m]);
 
@@ -263,6 +340,26 @@ export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirCh
         ajouter({ role: "analyse", r });
         if (r.patient.statut === "ok") onPatientResolved?.(r.patient.patient.patient_id);
       }
+    } catch (e) {
+      ajouter({ role: "erreur", texte: e.message });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  /** Cases « à préciser » remplies : l'ordonnance est mise à jour sur place, sans modèle. */
+  async function completer(saisies) {
+    if (!courant || loading) return;
+    setLoading(true);
+    try {
+      const r = await completerNLP(courant.etat, saisies, contexte);
+      setCourant(r);
+      setConfirme(false);
+      setFil((f) => {
+        const k = f.map((m) => m.role).lastIndexOf("analyse");
+        return f.map((m, j) => (j === k ? { ...m, r } : m));
+      });
+      if (r.patient.statut === "ok") onPatientResolved?.(r.patient.patient.patient_id);
     } catch (e) {
       ajouter({ role: "erreur", texte: e.message });
     } finally {
@@ -357,7 +454,8 @@ export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirCh
             );
           }
           return <Ordonnance key={i} r={m.r} active={i === derniereAnalyse} user={user}
-            ia={i === derniereAnalyse && courant === m.r ? ia : null} />;
+            ia={i === derniereAnalyse && courant === m.r ? ia : null}
+            onCompleter={courant === m.r ? completer : null} occupe={loading} />;
         })}
 
         {/* Question en cours — une seule à la fois, réponse libre */}
@@ -370,6 +468,11 @@ export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirCh
               </span>
               {question.texte}
             </div>
+            {question.cibles?.length > 0 && (
+              <div style={{ fontSize: 12, color: MUTED, marginTop: 4 }}>
+                Répondez ici, ou remplissez directement les cases orange de l'ordonnance.
+              </div>
+            )}
             {question.options?.length > 0 && (
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
                 {question.options.map((opt) => (
@@ -397,7 +500,7 @@ export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirCh
             {aConfirmer && (
               <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, color: "#7F1D1D", cursor: "pointer" }}>
                 <input type="checkbox" checked={confirme} onChange={(e) => setConfirme(e.target.checked)} style={{ marginTop: 2 }} />
-                Je confirme avoir pris connaissance des alertes critiques{iaCritique ? " (y compris celles de l'analyse IA)" : ""} et maintiens la prescription, sous ma responsabilité.
+                Je confirme avoir pris connaissance des alertes critiques et maintiens la prescription, sous ma responsabilité.
               </label>
             )}
             <div>

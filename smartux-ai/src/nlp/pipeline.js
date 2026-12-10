@@ -4,6 +4,7 @@
 //   extraction LLM ─► ancrer() ─► état ─► analyser() ─► ordres + alertes + questions
 //                                   ▲                         │
 //                                   └── appliquerReponse*() ◄─┘  (une réponse par question)
+//                                   └── appliquerSaisies()  ◄─┘  (cases « à préciser » remplies)
 //
 //  L'« état » ne contient que des extraits ancrés dans le texte saisi : tout le
 //  reste (valeurs, complétude, alertes) est recalculé à chaque appel, côté
@@ -14,8 +15,9 @@ import { trouverExtrait, norm } from "./texte.js";
 import { CHAMPS_ORDRE, TYPES_ORDRE } from "./schema.js";
 import { LECTEURS, lireVoie, lireFrequence, lireDuree, UNITES_ORALES } from "./normalisation.js";
 import {
-  resoudreMedicament, resoudrePatient, voieParDefaut, profilPatient, nomPatient, mentionPatientDansTexte,
+  resoudreMedicament, resoudrePatient, voieParDefaut, voiesDe, profilPatient, nomPatient, mentionPatientDansTexte,
 } from "./resolution.js";
+import { dosagesDisponibles } from "./referentiel.js";
 import { champsManquants, controler, OBLIGATOIRES } from "./completude.js";
 import { planifierQuestions, libelleOrdre } from "./questions.js";
 import { rediger, phraseOrdre, entetePatient, texteDose } from "./redaction.js";
@@ -208,6 +210,7 @@ export function analyser(etat, contexte = {}, actifs = []) {
   const ordres = etat.ordres.map((o, index) => {
     const ordre = { index, type: o.type, extraits: o.extraits, valeurs: valeursOrdre(o.extraits, o.type) };
     ordre.manquants = champsManquants(ordre);
+    ordre.suggestions = suggestionsOrdre(ordre);
     ordre.libelle = libelleOrdre(ordre);
     ordre.redaction = rediger(ordre);
     ordre.phrase = phraseOrdre(ordre);
@@ -232,7 +235,38 @@ export function analyser(etat, contexte = {}, actifs = []) {
   };
 }
 
+/**
+ * Valeurs proposées dans les cases « à préciser » : seulement des listes
+ * officielles ou fermées (dosages commercialisés, voies du médicament, côté).
+ */
+function suggestionsOrdre(o) {
+  const s = {};
+  const r = o.valeurs.medicament;
+  const med = r?.statut === "ok" ? r.med : null;
+  if (o.manquants.includes("dose") && med) {
+    s.dose = dosagesDisponibles(med, o.valeurs.voie).slice(0, 8).map((d) => d.libelle);
+  }
+  if (o.manquants.includes("voie")) s.voie = r?.options || (med ? voiesDe(med) : []);
+  if (o.manquants.includes("lateralite")) s.lateralite = ["Droit", "Gauche", "Bilatéral"];
+  return s;
+}
+
 // ── 3. Réponses aux questions ────────────────────────────────────────────────
+
+/**
+ * Met en forme une saisie courte (« 10 » → « 10 jours », « 2 » → « 2 fois par
+ * jour », « 40 » → « 40 mg » si l'unité du médicament est sans ambiguïté) et
+ * vérifie qu'elle est lisible. Renvoie null sinon.
+ */
+function lireSaisie(champ, brut, uniteDose = null) {
+  let t = brut;
+  if (champ === "duree" && /^\d+([.,]\d+)?$/.test(t)) t = `${t} jours`;
+  if (champ === "frequence" && /^\d+$/.test(t)) t = `${t} fois par jour`;
+  if (champ === "dose" && uniteDose && /^\d+([.,]\d+)?$/.test(t)) t = `${t} ${uniteDose}`;
+  const lecteur = champ === "voie" ? lireVoie : LECTEURS[champ];
+  if (lecteur && lecteur(t) == null) return null;
+  return t;
+}
 
 /** Réponse courte lisible par règles (« 5 », « IV », « Jean Dupont »). Renvoie null sinon. */
 export function appliquerReponseSimple(etat, question, reponse) {
@@ -253,16 +287,61 @@ export function appliquerReponseSimple(etat, question, reponse) {
 
   if (question.champs.length !== 1 || question.champs[0] === "modification") return null;
   const champ = question.champs[0];
-  let texte = t;
-  if (champ === "duree" && /^\d+([.,]\d+)?$/.test(t)) texte = `${t} jours`;
-  if (champ === "frequence" && /^\d+$/.test(t)) texte = `${t} fois par jour`;
-  const lecteur = champ === "voie" ? lireVoie : LECTEURS[champ];
-  if (lecteur && lecteur(texte) == null) return null;
+  const texte = lireSaisie(champ, t);
+  if (texte == null) return null;
 
   for (const i of question.cibles) {
     e.ordres[i].extraits[champ] = { texte, origine: "reponse", mode: "exact" };
   }
   return e;
+}
+
+/** Champs qu'on peut compléter directement dans une case « à préciser ». */
+export const CHAMPS_SAISISSABLES = [
+  "medicament", "dose", "voie", "frequence", "duree", "indication", "examen", "lateralite", "service", "allergene",
+];
+
+const AIDE_SAISIE = {
+  dose: "Indiquez la quantité et l'unité (ex : 40 mg, 1 g, 2 comprimés)",
+  frequence: "Ex : 2 fois par jour, toutes les 8 h, matin et soir",
+  duree: "Ex : 10 jours, 2 semaines",
+  voie: "Ex : per os, IV, SC",
+  lateralite: "Droit, gauche ou bilatéral",
+  service: "Ex : réanimation, cardiologie",
+};
+
+/** Unité de dose déductible sans ambiguïté : tous les dosages commercialisés l'emploient. */
+function uniteUnique(o) {
+  const r = valeursOrdre(o.extraits, o.type).medicament;
+  if (r?.statut !== "ok") return null;
+  const unites = new Set(dosagesDisponibles(r.med).map((d) => d.unite));
+  return unites.size === 1 ? [...unites][0] : null;
+}
+
+/**
+ * Saisie directe dans les cases « à préciser » de l'ordonnance, sans passer par
+ * le modèle : chaque valeur vise un champ précis d'un ordre précis.
+ * @param saisies [{index, champ, texte}]
+ * @returns {{etat, erreurs: [{index, champ, texte, message}]}}
+ */
+export function appliquerSaisies(etat, saisies = []) {
+  const e = clone(etat);
+  const erreurs = [];
+  const retenues = [];
+  for (const { index, champ, texte } of saisies) {
+    const t = String(texte ?? "").trim();
+    const o = e.ordres[index];
+    if (!t || !o || !CHAMPS_SAISISSABLES.includes(champ)) continue;
+    const lu = lireSaisie(champ, t, champ === "dose" ? uniteUnique(o) : null);
+    if (lu == null) {
+      erreurs.push({ index, champ, texte: t, message: AIDE_SAISIE[champ] || "Valeur non reconnue" });
+      continue;
+    }
+    o.extraits[champ] = { texte: lu, origine: "saisie", mode: "exact" };
+    retenues.push({ index, champ, texte: lu });
+  }
+  if (retenues.length) e.reponses.push({ saisies: retenues });
+  return { etat: e, erreurs };
 }
 
 /** Réponse riche, passée par le LLM puis ancrée dans le texte de la réponse. */

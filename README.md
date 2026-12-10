@@ -46,7 +46,9 @@ Principe : **le LLM extrait, le code décide**. Le modèle se contente de décou
 | Rédaction | `redaction.js` | Les ordres sont rédigés comme sur une ordonnance, avec les éléments manquants signalés dans le texte. |
 | Validation | `POST /api/nlp/v2/valider` | Le serveur **recalcule tout** avant d'enregistrer : 409 si l'ordonnance est incomplète ou si une alerte critique n'a pas été confirmée. Prescrire exige le niveau d'accès 4. |
 
-L'**analyse IA du dossier** de la v1 est conservée (`/api/nlp/v2/analyse-ia`). Elle tourne en arrière-plan, avec des patients pseudonymisés, en complément non bloquant des règles.
+L'**analyse IA du dossier** de la v1 est conservée (`/api/nlp/v2/analyse-ia`), en format court : elle se lance une fois l'ordonnance complète, donne au plus 2 alertes d'une phrase (environ 3 s) et s'affiche sous les lignes. Les patients sont pseudonymisés. C'est un complément **non bloquant** : sa gravité est plafonnée à « À vérifier », seules les règles peuvent bloquer l'enregistrement.
+
+**Cases « à préciser » modifiables** : on peut taper directement dans une case orange (dose, fréquence, durée, voie, côté…) puis Entrée, sans réécrire de phrase ni appeler le modèle. Raccourcis : « 10 » en durée donne 10 jours, « 2 » en fréquence donne 2 fois par jour, « 75 » en dose donne 75 mg si le médicament n'existe qu'en mg. La case dose propose les dosages commercialisés.
 
 ### 2. Base publique des médicaments (nouveau)
 

@@ -6,7 +6,7 @@ import { lireDose, lireFrequence, lireDuree, lireVoie } from "../nlp/normalisati
 import { trouverExtrait } from "../nlp/texte";
 import { resoudreMedicament, resoudrePatient } from "../nlp/resolution";
 import {
-  nouvelEtat, analyser, appliquerReponseSimple, appliquerReponseExtraite, lignesPrescription,
+  nouvelEtat, analyser, appliquerReponseSimple, appliquerReponseExtraite, appliquerSaisies, lignesPrescription,
 } from "../nlp/pipeline";
 import { chargerBdpm } from "../nlp/referentiel";
 
@@ -485,5 +485,75 @@ describe("réponses aux questions", () => {
     expect(lignes.map((l) => l.action)).toEqual(["stopper", "transfert"]);
     expect(lignes[1].service).toBe("Réanimation");
     expect(lignes[0].patient_id).toBe(2);
+  });
+});
+
+describe("cases « à préciser » remplies directement", () => {
+  const phrase = "Lovenox et Kardégic pour M. Tremblay pendant 10 jours";
+  const brouillon = () => analyse(phrase, {
+    patient: "M. Tremblay",
+    ordres: [
+      { type: "prescrire", medicament: "Lovenox", duree: "pendant 10 jours" },
+      { type: "prescrire", medicament: "Kardégic", duree: "pendant 10 jours" },
+    ],
+  });
+
+  test("chaque case vise son ordre : l'ordonnance devient complète", () => {
+    const r1 = brouillon();
+    expect(r1.ordres[0].manquants).toEqual(expect.arrayContaining(["dose", "frequence"]));
+    const { etat, erreurs } = appliquerSaisies(r1.etat, [
+      { index: 0, champ: "dose", texte: "4000 UI" }, { index: 0, champ: "frequence", texte: "1" },
+      { index: 1, champ: "dose", texte: "75 mg" }, { index: 1, champ: "frequence", texte: "le matin" },
+    ]);
+    expect(erreurs).toEqual([]);
+    const r2 = analyser(etat);
+    expect(r2.pret).toBe(true);
+    expect(r2.ordres[0].valeurs.dose.valeur).toBe(4000);
+    expect(r2.ordres[0].valeurs.frequence.prises_par_jour).toBe(1);
+    expect(r2.ordres[1].valeurs.dose.mg).toBe(75);
+    expect(etat.ordres[0].extraits.dose.origine).toBe("saisie");
+  });
+
+  test("valeur illisible : refusée avec un message, le reste est appliqué", () => {
+    const { etat, erreurs } = appliquerSaisies(brouillon().etat, [
+      { index: 0, champ: "dose", texte: "beaucoup" }, { index: 1, champ: "dose", texte: "75 mg" },
+    ]);
+    expect(erreurs).toHaveLength(1);
+    expect(erreurs[0]).toMatchObject({ index: 0, champ: "dose", texte: "beaucoup" });
+    const r = analyser(etat);
+    expect(r.ordres[0].manquants).toContain("dose");
+    expect(r.ordres[1].manquants).not.toContain("dose");
+  });
+
+  test("champ non saisissable ou ordre inexistant : ignoré", () => {
+    const r1 = brouillon();
+    const { etat, erreurs } = appliquerSaisies(r1.etat, [
+      { index: 9, champ: "dose", texte: "1 g" }, { index: 0, champ: "patient", texte: "Dupont" },
+    ]);
+    expect(erreurs).toEqual([]);
+    expect(etat).toEqual(r1.etat);
+  });
+
+  test("dose sans unité : complétée seulement si l'unité du médicament est certaine", () => {
+    chargerBdpm({
+      source: "test", licence: "test", fichiers_du: "2026-12-10",
+      specialites: [75, 160].map((mg, i) => ({
+        cis: String(i), denomination: `KARDEGIC ${mg} mg`, marque: "KARDEGIC", forme: "poudre pour solution buvable",
+        dosage_nomme: { valeur: mg, unite: "mg", mg }, voies: ["orale"], collectivites: true,
+        substances: [{ dci: "ACIDE ACÉTYLSALICYLIQUE", dosage: `${mg} mg`, valeur: mg, unite: "mg", mg }],
+      })),
+    });
+    try {
+      const r1 = brouillon();
+      expect(r1.ordres[1].suggestions.dose).toEqual(["75 mg", "160 mg"]);
+      const { etat, erreurs } = appliquerSaisies(r1.etat, [
+        { index: 1, champ: "dose", texte: "75" },    // Kardégic : toujours en mg → 75 mg
+        { index: 0, champ: "dose", texte: "4000" },  // Lovenox absent de la base : unité inconnue → refus
+      ]);
+      expect(etat.ordres[1].extraits.dose.texte).toBe("75 mg");
+      expect(erreurs.map((e) => e.index)).toEqual([0]);
+    } finally {
+      chargerBdpm(null);
+    }
   });
 });

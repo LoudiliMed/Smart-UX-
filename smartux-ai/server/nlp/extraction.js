@@ -101,7 +101,7 @@ async function extraire(phrase, { contexte = null, modele = MODELE } = {}) {
  * sans contrainte de schéma.
  * @returns {Promise<{texte: string, ms: number, modele: string}>}
  */
-async function discuter(systeme, message, { modele = MODELE } = {}) {
+async function discuter(systeme, message, { modele = MODELE, maxJetons = null } = {}) {
   const messages = [{ role: "system", content: systeme }, { role: "user", content: message }];
   const t0 = Date.now();
   let texte;
@@ -109,13 +109,13 @@ async function discuter(systeme, message, { modele = MODELE } = {}) {
     const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
-      body: JSON.stringify({ model: modele, messages, temperature: 0.2 }),
+      body: JSON.stringify({ model: modele, messages, temperature: 0.2, ...(maxJetons && { max_tokens: maxJetons }) }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error?.message || `Groq HTTP ${res.status}`);
     texte = data.choices?.[0]?.message?.content;
   } else {
-    const corps = { model: modele, messages, stream: false, keep_alive: "30m", options: { temperature: 0.2, num_ctx: NUM_CTX } };
+    const corps = { model: modele, messages, stream: false, keep_alive: "30m", options: { temperature: 0.2, num_ctx: NUM_CTX, ...(maxJetons && { num_predict: maxJetons }) } };
     if (AVEC_REFLEXION.test(modele)) corps.think = false;
     const res = await fetch(`${OLLAMA_URL}/api/chat`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corps),

@@ -141,6 +141,10 @@ async function postNLP(url, body) {
 export const analyserNLP = (texte, contexte = {}, etat = null, question = null) =>
   postNLP("/api/nlp/v2", { texte, contexte, etat, question });
 
+/** Cases « à préciser » remplies directement : [{index, champ, texte}] — sans appel au modèle. */
+export const completerNLP = (etat, saisies, contexte = {}) =>
+  postNLP("/api/nlp/v2", { etat, saisies, contexte });
+
 /** Analyse IA du dossier pour l'ordonnance en cours (alertes complémentaires, non bloquantes). */
 export const analyseIA = (etat, contexte = {}) =>
   postNLP("/api/nlp/v2/analyse-ia", { etat, contexte });
