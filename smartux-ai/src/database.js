@@ -31,29 +31,6 @@ export const DB_STAFF = [
   { staff_id:16, employee_number:"EMP-ADM", title:"",     last_name:"",          first_name:"Admin",    role_label:"Super Administrateur",access_level:5, dept:"Administration Système",specialty:"Gestion des accès",      biometric_enrolled:1 },
 ];
 
-// Permissions per access level (simplified from role_permissions table)
-export const ACCESS_PERMISSIONS = {
-  1: ["PAT_VIEW_ID"],
-  2: ["PAT_VIEW_ID","PAT_VIEW_CLINICAL","PAT_VIEW_MEDS"],
-  3: ["PAT_VIEW_ID","PAT_VIEW_CLINICAL","PAT_EDIT_CLINICAL","PAT_VIEW_LABS","PAT_VIEW_MEDS","PAT_VIEW_IMAGING","STAFF_VIEW"],
-  4: ["PAT_VIEW_ID","PAT_VIEW_CLINICAL","PAT_EDIT_CLINICAL","PAT_VIEW_LABS","PAT_VIEW_IMAGING","PAT_PRESCRIBE","PAT_VIEW_MEDS","PAT_ADMIT","STAFF_VIEW","BILL_VIEW"],
-  5: ["ALL_PERMISSIONS"],
-};
-
-export const PERM_LABELS = {
-  "PAT_VIEW_ID":       "Voir identité patient",
-  "PAT_VIEW_CLINICAL": "Voir dossier clinique",
-  "PAT_EDIT_CLINICAL": "Modifier dossier clinique",
-  "PAT_VIEW_LABS":     "Voir résultats biologiques",
-  "PAT_VIEW_IMAGING":  "Voir imagerie (PACS)",
-  "PAT_PRESCRIBE":     "Créer / modifier prescriptions",
-  "PAT_VIEW_MEDS":     "Voir prescriptions en cours",
-  "PAT_ADMIT":         "Gérer admissions / sorties",
-  "STAFF_VIEW":        "Voir profils du personnel",
-  "BILL_VIEW":         "Voir facturation",
-  "ALL_PERMISSIONS":   "Toutes les permissions (admin)",
-};
-
 export const DB_MEDICAMENTS = [
   { id:1,  brand:"Doliprane",         inn:"Paracétamol",             form:"Comprimé",     dosage:"500mg / 1g",     route:"Per os",   category:"Analgésique - Antipyrétique" },
   { id:2,  brand:"Perfalgan",         inn:"Paracétamol",             form:"Injectable",   dosage:"10mg/mL",        route:"IV",       category:"Analgésique - Antipyrétique" },
@@ -198,44 +175,3 @@ export const TYPO_CORRECTIONS = {
   "hakimy":      "Hakimi",
 };
 
-// NLP autocomplete: patient names, drug names, common phrases, medical terms
-export const AUTOCOMPLETE_CORPUS = [
-  // Patient names
-  ...DB_PATIENTS.map(p => `patient ${p.last_name}`),
-  ...DB_PATIENTS.map(p => `M. ${p.last_name}`),
-  ...DB_PATIENTS.map(p => `Mme ${p.last_name}`),
-  // Drug names
-  ...DB_MEDICAMENTS.map(m => `${m.brand}`),
-  ...DB_MEDICAMENTS.map(m => `${m.inn}`),
-  // Common phrase templates
-  "Patient [nom] a besoin de [dose] de [médicament] par voie orale",
-  "Prescrire [médicament] [dose] par voie [IV/Per os/SC] [fréquence]",
-  "Allergie à [substance] chez le patient [nom]",
-  "Transfert du patient [nom] vers le service de [cardiologie/neurologie/urgences]",
-  "Radiographie thoracique pour le patient chambre [N°]",
-  "Bilan sanguin complet pour [patient]",
-  "Injection de [médicament] [dose] en IV toutes les [N]h",
-  "Renouveler ordonnance de [médicament] pour [patient]",
-  "Stopper [médicament] chez [patient] — allergie suspectée",
-  "Augmenter dose [médicament] à [dose] — indication [diagnostic]",
-  "Prise de sang NFS CRP pour le patient [nom]",
-  "Scanner thoracique abdominal en urgence pour [patient]",
-  "ECG 12 dérivations en urgence chambre [N°]",
-  "Glycémie capillaire [valeur] chez [patient] — adapter insuline",
-  "TA [valeur] FC [valeur] chez [patient] — noter dans dossier",
-  "Pose de perfusion NaCl 0.9% 500mL sur [N]h pour [patient]",
-  "Transfert en réanimation priorité haute — patient [nom]",
-  "Sortie prévue demain pour [patient] — ordonnance de sortie",
-  "Signaler allergie pénicilline pour [patient]",
-  "Douleur EVA [score] chez [patient] — antalgique palier [N]",
-  // Routes
-  "par voie orale", "par voie intraveineuse", "par voie intramusculaire",
-  "par voie sous-cutanée", "par voie inhalée",
-  // Frequencies
-  "toutes les 6 heures", "toutes les 8 heures", "toutes les 12 heures",
-  "1 fois par jour", "2 fois par jour", "3 fois par jour",
-  "le matin à jeun", "au coucher", "en urgence STAT",
-  // Services
-  "service cardiologie", "service neurologie", "service urgences",
-  "service réanimation", "service chirurgie", "service maternité",
-];

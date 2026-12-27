@@ -1,12 +1,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  ParametresPanel
-//  Three sections: user profile, display preferences (font-size / density),
-//  and read-only system configuration.
+//  User profile, display preferences (font-size / density), read-only system
+//  configuration, and the access log for administrators.
 //  Props forwarded from the root component via localStorage-backed callbacks.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useState, useEffect } from "react";
-import { ACCESS_PERMISSIONS, PERM_LABELS } from "../../database";
+import { ACCESS_PERMISSIONS, PERM_LABELS, aDroit } from "../../constants/droits";
+import JournalAcces from "./JournalAcces";
 import { ACCENT, CARD, BORDER, MUTED, GREEN } from "../../constants/theme";
 import { API_BASE } from "../../api/client";
 
@@ -181,6 +182,14 @@ function ParametresPanel({ user, fontSize, setFontSize, density, setDensity }) {
           </tbody>
         </table>
       </div>
+
+      {/* ── 4. Access log (administrators) ── */}
+      {aDroit(user.access_level, "SYS_AUDIT") && (
+        <>
+          <SectionTitle label="Journal des accès" />
+          <JournalAcces />
+        </>
+      )}
     </div>
   );
 }

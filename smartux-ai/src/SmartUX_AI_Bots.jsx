@@ -15,12 +15,15 @@
 
 import { useState, useCallback, useEffect } from "react";
 
-// ── Database & theme ─────────────────────────────────────────────────────────
-import { DB_PATIENTS }                         from "./database";
+// ── Theme & data ─────────────────────────────────────────────────────────────
+//  Ne jamais importer ./database ici : ce fichier partirait dans le navigateur,
+//  lisible par tous sans connexion. Les données viennent du serveur.
+import { useDossiers }                         from "./hooks/useDossiers";
+import { aDroit }                              from "./constants/droits";
 import { ACCENT, ACCENT2, BG, CARD, BORDER, MUTED, GREEN } from "./constants/theme";
 
 // ── API helpers ───────────────────────────────────────────────────────────────
-import { fetchPrescriptions, patchPrescription, logout, onSessionExpired, getToken } from "./api/client";
+import { fetchPrescriptions, patchPrescription, fetchSante, logout, onSessionExpired, getToken } from "./api/client";
 
 // ── UI atoms ──────────────────────────────────────────────────────────────────
 import Icon     from "./components/ui/Icon";
@@ -95,7 +98,16 @@ export default function SmartUXBots() {
 
   // Selected patient context — updated when WriteOut resolves a patient name
   const [selectedPatientId, setSelectedPatientId] = useState(null);
-  const selectedPatient = DB_PATIENTS.find(p => p.patient_id === selectedPatientId) || null;
+
+  // Dossiers patients — le détail n'est demandé que par les onglets qui l'affichent
+  const { patients, dossiers, chargement, erreur } = useDossiers(
+    authenticatedUser, ["observations", "imagerie"].includes(activeSubTab));
+  const etatDonnees = { patients, dossiers, chargement, erreur };
+  const selectedPatient = patients.find(p => p.patient_id === selectedPatientId) || null;
+
+  // État du serveur : modèle de langage utilisé, badge simulé disponible ou non
+  const [sante, setSante] = useState(null);
+  useEffect(() => { fetchSante().then(setSante); }, []);
 
   // Display preferences — persisted to localStorage
   const [fontSize, setFontSizeState] = useState(
@@ -128,7 +140,9 @@ export default function SmartUXBots() {
 
   // Load prescriptions from SQLite once authenticated (the API requires a token)
   useEffect(() => {
-    if (!authenticatedUser) return;
+    setPrescriptions([]);
+    setSelectedPatientId(null);
+    if (!aDroit(authenticatedUser?.access_level, "PAT_VIEW_MEDS")) return;
     fetchPrescriptions()
       .then(data => setPrescriptions(data))
       .catch(() => {}); // server may not be running yet — fail silently
@@ -141,7 +155,12 @@ export default function SmartUXBots() {
 
   // Called by RxTab when validate / cancel is clicked
   const updatePrescription = useCallback(async (id, changes) => {
-    await patchPrescription(id, changes);
+    try {
+      await patchPrescription(id, changes);
+    } catch (e) {
+      window.alert(`Modification refusée : ${e.message}`);   // l'écran garde l'état réel
+      return;
+    }
     setPrescriptions(prev =>
       prev.map(rx => rx.prescription_id === id ? { ...rx, ...changes } : rx)
     );
@@ -206,7 +225,7 @@ export default function SmartUXBots() {
         <div style={{ flex: 1, display: "flex", alignItems: "flex-start",
           justifyContent: "center", padding: "32px 16px" }}>
           <div style={{ width: "100%", maxWidth: 900, animation: "fadeIn .3s ease both" }}>
-            <BioBot onAuth={handleAuth} />
+            <BioBot onAuth={handleAuth} badgeDisponible={sante?.badge_simule !== false} />
           </div>
         </div>
       </div>
@@ -388,9 +407,9 @@ export default function SmartUXBots() {
         {FULL_WIDTH_PANELS.includes(activeSubTab) ? (
           /* ── Full-width panel — no NLP sidebar ── */
           <div style={{ animation: "tabIn .22s ease both" }}>
-            {activeSubTab === "dossier"      && <DossierPanel prescriptions={prescriptions} />}
-            {activeSubTab === "observations" && <ObservationsPanel />}
-            {activeSubTab === "imagerie"     && <ImageriePanel />}
+            {activeSubTab === "dossier"      && <DossierPanel prescriptions={prescriptions} {...etatDonnees} />}
+            {activeSubTab === "observations" && <ObservationsPanel {...etatDonnees} />}
+            {activeSubTab === "imagerie"     && <ImageriePanel {...etatDonnees} />}
             {activeSubTab === "parametres"   && (
               <ParametresPanel
                 user={authenticatedUser}
@@ -426,6 +445,7 @@ export default function SmartUXBots() {
                   onPatientResolved={setSelectedPatientId}
                   onOuvrirChat={() => setChatOpen(true)}
                   patient={selectedPatient}
+                  patients={patients}
                   user={authenticatedUser}
                 />
               )}
@@ -448,6 +468,7 @@ export default function SmartUXBots() {
           zIndex: 300, animation: "slideInRight .22s ease both" }}>
           <ChatPanel
             patient={selectedPatient}
+            moteur={sante?.backend}
             selectedPatientId={selectedPatientId}
             prescriptions={prescriptions}
             onClose={() => setChatOpen(false)}

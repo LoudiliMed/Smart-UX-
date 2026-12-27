@@ -9,7 +9,7 @@
 //  allergies connues), lignes numérotées, zone de signature. Une seule police.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { DB_PATIENTS, DB_STAFF, DB_CONSTANTES, KNOWN_ALLERGIES } from "../database";
+import { fetchDossier } from "../api/client";
 
 const BLEU  = [15, 76, 117];
 const ENCRE = [30, 41, 59];
@@ -45,11 +45,11 @@ const dateLongue = (d) => d.toLocaleDateString("fr-FR", { day: "numeric", month:
 const dateCourte = (iso) => new Date(iso).toLocaleDateString("fr-FR");
 
 // ── Personnes ────────────────────────────────────────────────────────────────
-function infosPatient(rx) {
-  const p = DB_PATIENTS.find((x) => x.patient_id === rx.patient_id);
+function infosPatient(rx, dossier) {
+  const p = dossier?.patient;
   if (!p) return { nom: rx.patient_name_free || "Patient non identifié", lignes: [], allergies: [] };
   const age = Math.floor((Date.now() - new Date(p.date_of_birth)) / (365.25 * 86400000));
-  const poids = DB_CONSTANTES.filter((c) => c.patient_id === p.patient_id && c.poids != null)
+  const poids = (dossier.constantes || []).filter((c) => c.poids != null)
     .sort((a, b) => b.date.localeCompare(a.date))[0]?.poids;
   return {
     nom: `${p.gender === "F" ? "Mme" : "M."} ${p.first_name} ${p.last_name.toUpperCase()}`,
@@ -57,12 +57,12 @@ function infosPatient(rx) {
       `${p.gender === "F" ? "Née" : "Né"} le ${dateCourte(p.date_of_birth)} (${age} ans) · ${p.ipp}`,
       [poids != null && `Poids : ${String(poids).replace(".", ",")} kg`, `Chambre ${p.room}`, p.ward].filter(Boolean).join(" · "),
     ],
-    allergies: KNOWN_ALLERGIES[p.patient_id] || [],
+    allergies: p.allergies || [],
   };
 }
 
 function infosPrescripteur(rx, utilisateur) {
-  const s = DB_STAFF.find((x) => x.staff_id === rx.prescripteur_id) || utilisateur;
+  const s = rx.prescripteur || utilisateur;
   if (!s) return { nom: "Prescripteur", fonction: "", service: "", id: "" };
   return {
     nom: [s.title, s.first_name, s.last_name?.toUpperCase()].filter(Boolean).join(" "),
@@ -118,10 +118,10 @@ function ligneActe(rx) {
 
 // ── Mise en page ─────────────────────────────────────────────────────────────
 
-function genererDocument(jsPDF, type, lignes, utilisateur) {
+function genererDocument(jsPDF, type, lignes, utilisateur, dossier) {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const ref = lignes[0];
-  const patient = infosPatient(ref);
+  const patient = infosPatient(ref, dossier);
   const prescripteur = infosPrescripteur(ref, utilisateur);
   const maintenant = new Date();
   const ecrire = (txt, x, y, opts) => doc.text(propre(txt), x, y, opts);
@@ -254,7 +254,7 @@ function avecJsPDF(fn) {
  * @param {object} utilisateur  utilisateur connecté (si le prescripteur n'est pas en base)
  * @param {"ordonnance"|"actes"|null} seulement  restreindre à un type
  */
-export function exporterDocuments(lignes, utilisateur = null, seulement = null) {
+export async function exporterDocuments(lignes, utilisateur = null, seulement = null) {
   const lots = new Map();
   for (const rx of lignes.filter((r) => !r.is_cancelled)) {
     const type = categorie(rx);
@@ -263,8 +263,21 @@ export function exporterDocuments(lignes, utilisateur = null, seulement = null) 
     lots.set(cle, [...(lots.get(cle) || []), rx]);
   }
   if (!lots.size) return;
+
+  // Identité, poids et allergies demandés au serveur. Sans eux, pas de document :
+  // une ordonnance sans les allergies du patient serait trompeuse.
+  const ids = [...new Set([...lots.values()].map((lot) => lot[0].patient_id).filter((id) => id != null))];
+  let dossiers;
+  try {
+    dossiers = new Map(await Promise.all(ids.map(async (id) => [id, await fetchDossier(id)])));
+  } catch (e) {
+    window.alert(`Document non généré, dossier patient indisponible : ${e.message}`);
+    return;
+  }
   avecJsPDF((jsPDF) => {
-    for (const [cle, lot] of lots) genererDocument(jsPDF, cle.split("|")[0], lot, utilisateur);
+    for (const [cle, lot] of lots) {
+      genererDocument(jsPDF, cle.split("|")[0], lot, utilisateur, dossiers.get(lot[0].patient_id));
+    }
   });
 }
 

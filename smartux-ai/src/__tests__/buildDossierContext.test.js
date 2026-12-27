@@ -18,9 +18,6 @@ jest.mock('../database', () => ({
   DB_STAFF: [],
   DB_MEDICAMENTS_EXTRA: [],
   TYPO_CORRECTIONS: {},
-  AUTOCOMPLETE_CORPUS: [],
-  ACCESS_PERMISSIONS: {},
-  PERM_LABELS: {},
   DB_IMAGERIE: [],
 }));
 

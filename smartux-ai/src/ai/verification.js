@@ -15,15 +15,29 @@ const ID = /^(REF|P\d+|(?:OBS|CST|IMG|RX)-\d+)$/;
 const ID_LIBRE = /\b(?:REF|P\d+|(?:OBS|CST|IMG|RX)-\d+)\b/g;
 
 /**
+ * Certains modèles écrivent « OBS‑12 » avec un tiret insécable et « 57,5 kg » avec
+ * une espace fine : à l'œil rien ne change, mais aucun identifiant n'est reconnu.
+ * On ramène ces caractères à leur forme simple avant toute vérification.
+ */
+export function normaliserTypographie(texte) {
+  return String(texte ?? "")
+    .replace(/[\u2010\u2011\u2012\u2212]/g, "-")
+    .replace(/([A-Z])[\u2013\u2014](?=\d)/g, "$1-")
+    .replace(/[\u00a0\u2000-\u200a\u202f\u205f]/g, " ")
+    .replace(/[\u200b\u2060\ufeff]/g, "");
+}
+
+/**
  * Identifiants cités dans un texte : « [OBS-3] », « [OBS-3, CST-12] »,
  * « [OBS-3][IMG-5] », et aussi sans crochets « (CST-6, 04/03) ».
  */
-export function citations(texte) {
+export function citations(texteBrut) {
+  const texte = normaliserTypographie(texteBrut);
   const ids = [];
-  for (const [, contenu] of String(texte).matchAll(/\[([^\]]+)\]/g)) {
+  for (const [, contenu] of texte.matchAll(/\[([^\]]+)\]/g)) {
     for (const t of contenu.split(/[,;\s]+/)) if (ID.test(t) && !ids.includes(t)) ids.push(t);
   }
-  for (const [t] of String(texte).replace(/\[[^\]]*\]/g, " ").matchAll(ID_LIBRE)) {
+  for (const [t] of texte.replace(/\[[^\]]*\]/g, " ").matchAll(ID_LIBRE)) {
     if (!ids.includes(t)) ids.push(t);
   }
   return ids;
@@ -80,11 +94,12 @@ function dureesPossibles(texte, aujourdhui) {
 }
 
 /**
- * @param {string} reponse  texte produit par le modèle
+ * @param {string} reponseBrute  texte produit par le modèle
  * @param {Object} sources  sources du dossier envoyé (id → {texte, patient_id})
  * @param {{aujourdhui?: Date}} options  date du jour donnée au modèle
  */
-export function verifierReponse(reponse, sources, { aujourdhui = new Date() } = {}) {
+export function verifierReponse(reponseBrute, sources, { aujourdhui = new Date() } = {}) {
+  const reponse = normaliserTypographie(reponseBrute);
   const resultat = { citees: [], invalides: [], unites: [] };
   const iso = aujourdhui.toISOString();
   const dateDuJour = `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;

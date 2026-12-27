@@ -3,10 +3,11 @@
 //  Accordion list of all patients with their demographics, allergy tags, and
 //  a summary of prescriptions / orders already recorded in SILLAGE.
 //  Props: prescriptions — shared store from the root state
+//         patients, chargement, erreur — see hooks/useDossiers
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useState } from "react";
-import { DB_PATIENTS, KNOWN_ALLERGIES } from "../../database";
+import EtatDonnees from "../ui/EtatDonnees";
 import { ACCENT, CARD, BORDER, MUTED, RED, AMBER } from "../../constants/theme";
 
 /** Blood-type → accent colour (matches SILLAGE palette). */
@@ -18,28 +19,24 @@ const BLOOD_COLORS = {
 };
 
 /**
- * @param {{ prescriptions: Array }} props
+ * @param {{ prescriptions: Array, patients: Array, chargement: boolean, erreur: string|null }} props
  */
-function DossierPanel({ prescriptions }) {
-  const [expanded, setExpanded] = useState(() =>
-    Object.fromEntries(
-      DB_PATIENTS.map(p => [
-        p.patient_id,
-        prescriptions.filter(r => r.patient_id === p.patient_id).length > 0,
-      ])
-    )
-  );
+function DossierPanel({ prescriptions, patients = [], chargement = false, erreur = null }) {
+  // Ouvert par défaut quand le patient a des actes ; le clic du soignant l'emporte
+  const [expanded, setExpanded] = useState({});
+  const estOuvert = (id) => expanded[id] ?? prescriptions.some(r => r.patient_id === id);
+  const toggle = (id) => setExpanded(prev => ({ ...prev, [id]: !estOuvert(id) }));
 
-  const toggle = (id) => setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
+  if (chargement || erreur) return <EtatDonnees chargement={chargement} erreur={erreur} />;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {DB_PATIENTS.map(p => {
+      {patients.map(p => {
         const rxList    = prescriptions.filter(r => r.patient_id === p.patient_id);
-        const allergies = KNOWN_ALLERGIES[p.patient_id] || [];
+        const allergies = p.allergies || [];
         const age       = new Date().getFullYear() - new Date(p.date_of_birth).getFullYear();
         const urgentRx  = rxList.filter(r => r.priorite === "URGENTE" || r.priorite === "STAT");
-        const isOpen    = !!expanded[p.patient_id];
+        const isOpen    = estOuvert(p.patient_id);
 
         return (
           <div key={p.patient_id} style={{
@@ -66,7 +63,7 @@ function DossierPanel({ prescriptions }) {
               }}>
                 <span style={{ fontWeight: 800, fontSize: 12, fontFamily: "'Space Mono', monospace",
                   color: BLOOD_COLORS[p.blood_type] || ACCENT }}>
-                  {p.blood_type}
+                  {p.blood_type || "—"}
                 </span>
               </div>
 
@@ -120,7 +117,7 @@ function DossierPanel({ prescriptions }) {
                         ["Naissance", new Date(p.date_of_birth).toLocaleDateString("fr-FR")],
                         ["Âge",       age + " ans"],
                         ["Sexe",      p.gender === "F" ? "Féminin" : "Masculin"],
-                        ["Groupe",    p.blood_type],
+                        ["Groupe",    p.blood_type || "—"],
                         ["Service",   p.ward],
                         ["Chambre",   p.room],
                       ].map(([k, v]) => (
@@ -133,6 +130,12 @@ function DossierPanel({ prescriptions }) {
                     </tbody>
                   </table>
 
+                  {/* Non transmises : le dire, pour ne pas laisser croire à « aucune allergie » */}
+                  {!p.allergies && (
+                    <div style={{ marginTop: 10, fontSize: 12, color: MUTED }}>
+                      Allergies et groupe sanguin : non visibles à votre niveau d'accès.
+                    </div>
+                  )}
                   {/* Allergy tags */}
                   {allergies.length > 0 && (
                     <div style={{ marginTop: 12 }}>

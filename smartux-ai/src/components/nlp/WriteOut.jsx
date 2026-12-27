@@ -199,7 +199,7 @@ function Ordonnance({ r, active, user, ia }) {
   );
 }
 
-export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirChat, patient = null, user = null }) {
+export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirChat, patient = null, patients, user = null }) {
   const [input, setInput]       = useState("");
   const [fil, setFil]           = useState([]);      // messages affichés
   const [courant, setCourant]   = useState(null);    // dernier résultat d'analyse
@@ -421,6 +421,7 @@ export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirCh
 
       <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 14 }}>
         <AutocompleteInput
+          patients={patients}
           value={input}
           onChange={setInput}
           onSubmit={envoyer}
