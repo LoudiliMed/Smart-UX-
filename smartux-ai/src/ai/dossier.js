@@ -14,17 +14,16 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import {
-  DB_PATIENTS, DB_OBSERVATIONS, DB_CONSTANTES, DB_IMAGERIE, DB_STAFF, KNOWN_ALLERGIES, ACCESS_PERMISSIONS,
+  DB_PATIENTS, DB_OBSERVATIONS, DB_CONSTANTES, DB_IMAGERIE, DB_STAFF, KNOWN_ALLERGIES,
 } from "../database.js";
+import { aDroit } from "../constants/droits.js";
 
 const date = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "date inconnue");
 const heure = (iso) => (iso && iso.length > 10 ? ` ${iso.slice(11, 16)}` : "");
 
 /** Permissions effectives d'un niveau d'accès. */
 export function permissionsDe(niveau) {
-  const p = ACCESS_PERMISSIONS[niveau] || [];
-  const tout = p.includes("ALL_PERMISSIONS");
-  const a = (code) => tout || p.includes(code);
+  const a = (code) => aDroit(niveau, code);
   return {
     identite: a("PAT_VIEW_ID"),
     clinique: a("PAT_VIEW_CLINICAL"),

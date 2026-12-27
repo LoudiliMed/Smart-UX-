@@ -2,7 +2,7 @@
 //  ChatPanel — « Doctor AI »
 //
 //  Le serveur (POST /api/doctor-ai) construit le dossier COMPLET de tous les
-//  patients, filtré par les droits du soignant, et le donne au modèle local à
+//  patients, filtré par les droits du soignant, et le donne au modèle à
 //  chaque question. Le navigateur n'envoie que la question et l'historique.
 //
 //  Chaque réponse arrive en streaming, puis avec ses sources (pastilles
@@ -123,7 +123,7 @@ function Reponse({ m }) {
         <div style={{ marginTop: 8, fontSize: 11, color: MUTED }}>
           {problemes.length === 0 && m.verification?.ok && <span style={{ color: "#047857", fontWeight: 600 }}>✓ Vérifié · </span>}
           {m.sources.length} source{m.sources.length > 1 ? "s" : ""} du dossier
-          {m.meta && <> · {m.meta.modele} en local · {(m.meta.ms / 1000).toFixed(1).replace(".", ",")} s</>}
+          {m.meta && <> · {m.meta.modele}{m.meta.backend === "ollama" ? " en local" : ""} · {(m.meta.ms / 1000).toFixed(1).replace(".", ",")} s</>}
         </div>
       )}
     </div>
@@ -137,9 +137,10 @@ function Reponse({ m }) {
 /**
  * @param {object}   patient  patient ouvert à l'écran (focus), ou null
  * @param {Function} onClose  fermeture du tiroir
+ * @param {string}   moteur   « ollama » (modèle local) ou « groq » (distant), d'après le serveur
  * @param {boolean}  chatOpen si présent, enveloppe le contenu dans un tiroir fixe
  */
-export function ChatPanel({ patient, onClose, chatOpen }) {
+export function ChatPanel({ patient, onClose, chatOpen, moteur }) {
   const [etat, dispatch] = useReducer(reducteur, etatInitial);
   const [saisie, setSaisie] = useState("");
   const basRef = useRef(null);
@@ -189,7 +190,7 @@ export function ChatPanel({ patient, onClose, chatOpen }) {
   }, [etat.attente, etat.messages, patient]);
 
   const contenu = (
-    <ChatPanelInner patient={patient} etat={etat} saisie={saisie} setSaisie={setSaisie}
+    <ChatPanelInner patient={patient} moteur={moteur} etat={etat} saisie={saisie} setSaisie={setSaisie}
       basRef={basRef} envoyer={envoyer} onClose={onClose} nouvelle={() => dispatch({ type: "NOUVELLE" })} />
   );
 
@@ -209,13 +210,15 @@ export function ChatPanel({ patient, onClose, chatOpen }) {
 //  ChatPanelInner — présentation
 // ─────────────────────────────────────────────────────────────────────────────
 
+const LIBELLE_MOTEUR = { ollama: "modèle local", groq: "modèle distant, noms masqués" };
+
 const SUGGESTIONS = [
   "Quels examens d'imagerie sont en attente ?",
   "Qui a de la fièvre dans le service ?",
   "Résume le dossier du patient ouvert",
 ];
 
-function ChatPanelInner({ patient, etat, saisie, setSaisie, basRef, envoyer, onClose, nouvelle }) {
+function ChatPanelInner({ patient, moteur, etat, saisie, setSaisie, basRef, envoyer, onClose, nouvelle }) {
   const [ecoute, setEcoute] = useState(false);
   const reconnaissance = useRef(null);
   const dictee = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -243,7 +246,7 @@ function ChatPanelInner({ patient, etat, saisie, setSaisie, basRef, envoyer, onC
       <div style={{ padding: "14px 18px", borderBottom: `1px solid ${BORDER}`, display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
         <div style={{ flex: 1 }}>
           <div style={{ fontWeight: 700, fontSize: 14, color: ACCENT }}>Doctor AI</div>
-          <div style={{ fontSize: 11, color: MUTED }}>Dossier complet de l'établissement · modèle local</div>
+          <div style={{ fontSize: 11, color: MUTED }}>Dossier complet de l'établissement{LIBELLE_MOTEUR[moteur] ? ` · ${LIBELLE_MOTEUR[moteur]}` : ""}</div>
         </div>
         {etat.messages.length > 0 && (
           <button onClick={nouvelle} title="Effacer la conversation" style={{ background: "none", border: `1px solid ${BORDER}`,

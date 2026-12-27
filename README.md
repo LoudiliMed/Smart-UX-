@@ -64,7 +64,7 @@ Sans ce fichier, l'application fonctionne avec le seul livret de l'établissemen
 - **Contexte complet** : à chaque question, le serveur construit le dossier de **tous les patients** (`src/ai/dossier.js`) : observations, constantes, imagerie, prescriptions, avec les noms des prescripteurs. Il est filtré selon le niveau d'accès : le niveau 1 ne voit que l'identité, le niveau 2 ne voit pas l'imagerie.
 - **Sources citées** : chaque information porte un identifiant (`[P1]`, `[OBS-3]`, `[RX-12]`…). Dans l'interface, ces identifiants sont cliquables et affichent l'extrait d'origine.
 - **Vérification par le serveur** (`src/ai/verification.js`) : les sources citées doivent exister. Les chiffres et dates doivent figurer dans ces sources ; les écarts, sommes et durées écoulées sont recalculés. Ce qui n'est pas confirmé est affiché dans un encadré **« À vérifier »**.
-- **Confidentialité** : en local, les noms restent sur la machine. Avec Groq, les identités sont pseudonymisées (`H-{id}`).
+- **Confidentialité** : en local, les noms restent sur la machine. Avec Groq, les identités sont masquées (`H-{id}`) dans le dossier, la question et l'historique ; le serveur remet les noms dans la réponse.
 - **Interface** : réponse affichée au fur et à mesure (SSE), suggestions de questions, bouton « Nouvelle conversation », historique conservé quand on change de patient.
 
 ### 4. Documents PDF
@@ -81,7 +81,11 @@ Chaque document comporte un en-tête, un encadré patient avec ses allergies, de
 - **Mots de passe** : hachés en scrypt et comparés en temps constant. L'indice « admin/admin » n'est plus affiché à l'écran.
 - **Reconnaissance faciale** : le navigateur calcule l'empreinte du visage, mais **la comparaison se fait sur le serveur** (`/api/auth/visage`) et les empreintes enregistrées ne lui sont jamais renvoyées. On ne peut enregistrer que **son propre visage** (l'administrateur peut tout gérer).
 - **Prescriptions** : le prescripteur est pris dans le jeton, plus dans la requête. La modification n'accepte qu'une liste fermée de champs.
-- **Navigateur** : plus de prescriptions ni d'empreintes de visage dans le `localStorage`. Le badge simulé peut être désactivé (`BADGE_SIMULE=0`).
+- **Navigateur** : plus de prescriptions ni d'empreintes de visage dans le `localStorage`. **Aucun dossier patient dans le JavaScript du site** : tout est demandé au serveur après la connexion.
+- **Droits** : chaque route vérifie le droit nécessaire (`server/droits.js`). L'équipe soignante (niveau 3) valide un acte ; seul un prescripteur (niveau 4) crée ou annule.
+- **Journal des accès** : qui, quoi, quel patient, quand, accepté ou refusé (`server/journal.js`). Visible au niveau 5 dans Paramètres, sans route pour le modifier.
+- **Essais de connexion** : 5 échecs par compte, puis 15 min d'attente.
+- **Badge simulé** : il ouvre une session sans mot de passe, il est donc **éteint en production** (`BADGE_SIMULE=1` pour une démonstration).
 - Déconnexion automatique après 15 min d'inactivité.
 
 ### 6. Ce qui a été retiré
@@ -112,7 +116,8 @@ Le dossier `finetune/` (modèle `sillage-nlp`) est **conservé comme historique*
 
 | | Contenu | Résultat |
 |---|---|---|
-| `npm test` | 90 tests unitaires (pipeline, contrôles, Doctor AI, interactions, interface du chat) | **90/90** |
+| `npm test` | 108 tests unitaires (pipeline, contrôles, Doctor AI, pseudonymes, interactions, interface du chat) | **108/108** |
+| `npm run test:api` | 9 tests du serveur : droits, connexion, journal, noms masqués vers Groq (sans réseau ni clé) | **9/9** |
 | `node server/nlp/evaluation.js` | 35 phrases de prescription, avec le modèle | **35/35** en local, environ 3,4 s par phrase |
 | `node server/doctor/evaluation-doctor.js` | 14 questions Doctor AI, dont 4 pièges (patient inexistant, information absente…) | **13/14**, pièges **4/4** ; l'erreur restante est bien signalée « À vérifier » |
 
@@ -122,6 +127,8 @@ Le dossier `finetune/` (modèle `sillage-nlp`) est **conservé comme historique*
 - **Plus de mode démo sans clé** : en ligne, il faut une `GROQ_API_KEY`.
 - **jsPDF** est encore chargé depuis un CDN, donc l'export PDF demande une connexion.
 - **Sans carte graphique**, Ministral fonctionne mais lentement : préférer Groq, avec des données fictives uniquement.
+- **Avec Groq, Write out envoie la phrase telle quelle**, nom du patient compris (Doctor AI et l'analyse IA, eux, masquent les identités) : données fictives uniquement.
+- **Le journal des accès est dans la base SQLite** : sur l'offre gratuite de Render, il est effacé avec elle à chaque redémarrage.
 - Les libellés des questions et les doses maximales sont à **faire valider par un clinicien**.
 
 ---
@@ -234,7 +241,7 @@ L'application démarre sur un écran d'authentification avec trois méthodes dis
 | Méthode | Fonctionnement |
 |---------|----------------|
 | Reconnaissance faciale | face-api.js calcule un descripteur du visage dans le navigateur ; **la comparaison aux visages enrôlés se fait sur le serveur** (les gabarits ne quittent jamais le serveur). Enrôlement après authentification par mot de passe, pour son propre visage uniquement. |
-| Badge RFID | Lecture de badge simulée (prototype, sans lecteur) — désactivable avec `BADGE_SIMULE=0` |
+| Badge RFID | Lecture de badge simulée (prototype, sans lecteur) — allumée en développement, **éteinte en production** sauf `BADGE_SIMULE=1` |
 | Mot de passe | Identifiant + mot de passe, vérifiés côté serveur (haché en scrypt) |
 
 Chaque méthode délivre un jeton JWT (15 min, renouvelé en silence grâce à un cookie httpOnly de 7 jours). Toutes les routes `/api` sont protégées, et le contenu envoyé aux modèles est filtré selon le niveau d'accès. Déconnexion automatique après 15 min d'inactivité.
@@ -316,7 +323,7 @@ Chaque carte affiche le délai restant en temps réel et les actions **Valider**
 | **Dossier** | Accordéon patients — démographie, allergies, prescriptions enregistrées |
 | **Observations** | Notes cliniques par catégorie + constantes vitales |
 | **Imagerie** | Examens d'imagerie filtrables par statut |
-| **Paramètres** | Profil utilisateur, permissions accordées, préférences d'affichage |
+| **Paramètres** | Profil utilisateur, permissions accordées, préférences d'affichage, journal des accès (niveau 5) |
 
 ### Doctor AI — Chatbot médical
 
@@ -354,12 +361,16 @@ Smart-UX-/
     │   ├── nlp/evaluation.js      — Banc du Write out (35 phrases annotées)
     │   ├── doctor/evaluation-doctor.js — Banc de Doctor AI (14 questions dont 4 pièges)
     │   ├── referentiel/construire-bdpm.js — Construction du référentiel (npm run bdpm)
+    │   ├── droits.js              — exiger("PAT_…") : contrôle du droit, route par route
+    │   ├── journal.js             — Journal des accès
+    │   ├── limiteur.js            — Limite des essais de connexion
+    │   ├── tests/api.test.js      — Tests du serveur (npm run test:api)
     │   └── adapters/              — Adaptateur SIH : local (database.js) ou FHIR R4
     ├── finetune/                  — Extracteur v1 fine-tuné (Llama 3.2 3B, QLoRA) — historique
     ├── data/bdpm/                 — Base publique des médicaments (générée, non versionnée)
     ├── src/
     │   ├── SmartUX_AI_Bots.jsx    — Composant racine — auth gate + layout + état partagé
-    │   ├── database.js            — Données statiques (patients, staff, médicaments…)
+    │   ├── database.js            — Données statiques (patients, staff, médicaments…) — serveur uniquement
     │   ├── nlp/                   — Write out : le LLM extrait, le code décide
     │   │   ├── schema.js          — Schéma JSON et prompt d'extraction
     │   │   ├── filtre.js          — Intention : ordres, demande sans détail, question, hors sujet
@@ -374,8 +385,10 @@ Smart-UX-/
     │   │   ├── interactions.js    — Moteur d'interactions déterministe (règles ANSM)
     │   │   ├── prompts.js         — Prompts système (Doctor AI, analyse IA)
     │   │   ├── dossier.js         — Dossier complet sourcé, filtré par les droits
+    │   │   ├── pseudonymes.js     — Noms ↔ H-{id} pour un modèle distant
     │   │   └── verification.js    — Vérification des réponses de Doctor AI
     │   ├── api/client.js          — Requêtes HTTP authentifiées (renouvellement du jeton)
+    │   ├── hooks/useDossiers.js   — Dossiers patients demandés au serveur
     │   ├── utils/
     │   │   ├── pdf.js             — Ordonnance et demande d'actes (jsPDF)
     │   │   └── faceRecognition.js — face-api.js : descripteur du visage
@@ -403,23 +416,24 @@ Smart-UX-/
 |---------|-------|-------------|
 | POST | `/api/auth` | Connexion par mot de passe → jeton JWT + cookie de renouvellement |
 | POST | `/api/auth/visage` | Connexion par visage (comparaison côté serveur) |
-| POST | `/api/login/simulate` | Badge simulé (prototype, désactivable : `BADGE_SIMULE=0`) |
+| POST | `/api/login/simulate` | Badge simulé (prototype) — éteint en production sauf `BADGE_SIMULE=1` |
 | POST | `/api/refresh` · `/api/logout` | Renouvellement du jeton · déconnexion |
 | GET · POST · DELETE | `/api/faces` | Enrôlement facial (son propre visage, ou admin) — jamais les gabarits |
-| GET · POST | `/api/prescriptions` | Lister · créer (le prescripteur vient du jeton) |
-| PATCH | `/api/prescriptions/:id` | Valider, annuler… (liste blanche de champs) |
+| GET · POST | `/api/prescriptions` | Lister (niveau 2) · créer (niveau 4 ; numéro, date et prescripteur fixés par le serveur) |
+| PATCH | `/api/prescriptions/:id` | Valider (niveau 3) · annuler, changer l'ordre (niveau 4) |
 | POST | `/api/nlp/v2` | Write out : nouvelle phrase ou réponse à une question |
 | POST | `/api/nlp/v2/analyse-ia` | Analyse IA du dossier pour l'ordonnance en cours |
 | POST | `/api/nlp/v2/valider` | Validation : tout est recalculé, puis enregistré |
 | POST | `/api/doctor-ai` | Doctor AI — SSE, sources et vérification en fin de flux |
-| GET | `/api/patients`… · `/api/medicaments` | Adaptateur SIH (local ou FHIR R4) |
-| GET | `/api/health` | Sonde (moteur et modèle de langage) — publique |
+| GET | `/api/patients` · `/api/patients/:id` · `/api/medicaments` | Adaptateur SIH (local ou FHIR R4) — seules les parties autorisées sont renvoyées |
+| GET | `/api/journal` | Journal des accès (niveau 5, lecture seule) |
+| GET | `/api/health` | Sonde (modèle de langage, badge simulé allumé ou non) — publique |
 
-Toutes les routes, sauf l'authentification et `/api/health`, exigent un jeton.
+Toutes les routes, sauf l'authentification et `/api/health`, exigent un jeton **et le droit correspondant** (`src/constants/droits.js`).
 
 ### Données statiques — `src/database.js`
 
-Toutes les données de démonstration sont des tableaux JavaScript statiques exportés depuis ce seul fichier :
+Toutes les données de démonstration sont des tableaux JavaScript statiques exportés depuis ce seul fichier. **Seul le serveur le lit** : un composant React ne doit jamais l'importer, sinon les dossiers partent dans le navigateur (un test le vérifie).
 
 | Export | Contenu |
 |--------|---------|
@@ -431,9 +445,6 @@ Toutes les données de démonstration sont des tableaux JavaScript statiques exp
 | `DB_IMAGERIE` | Examens d'imagerie par patient |
 | `KNOWN_ALLERGIES` | Allergies connues par `patient_id` |
 | `TYPO_CORRECTIONS` | Corrections orthographiques médicales pour `autoCorrect()` |
-| `AUTOCOMPLETE_CORPUS` | Suggestions de saisie pour `AutocompleteInput` |
-| `ACCESS_PERMISSIONS` | Permissions par niveau d'accès (1–5) |
-| `PERM_LABELS` | Labels lisibles des permissions |
 
 ### Modules clés pour les contributeurs
 
@@ -444,6 +455,7 @@ Toutes les données de démonstration sont des tableaux JavaScript statiques exp
 | `server/nlp/cas-evaluation.js` | Phrases annotées du banc d'évaluation — à enrichir |
 | `src/ai/prompts.js` | Prompts de Doctor AI et de l'analyse IA |
 | `src/ai/dossier.js` | Ce que Doctor AI voit (et ce que chaque niveau d'accès peut voir) |
+| `src/constants/droits.js` | Droits par niveau d'accès : une seule liste pour le serveur et l'interface |
 | `src/constants/theme.js` | Changer toute la palette de couleurs en un seul endroit |
 | `.env` | Changer de modèle : `LLM_MODEL` (Ollama) ou `LLM_BACKEND=groq` + `GROQ_MODEL` |
 
@@ -511,6 +523,7 @@ npm run build                               # Build de production
 npm test                                    # Tests en mode watch
 npm test -- --watchAll=false                # Tests en mode CI
 npm test -- --testPathPattern=nlpV2         # Un seul fichier de test
+npm run test:api                            # Tests du serveur (droits, journal, connexion)
 npm run bdpm                                # Construire la base publique des médicaments
 node server/nlp/evaluation.js               # Banc du Write out (--modele <nom> pour comparer)
 node server/doctor/evaluation-doctor.js     # Banc de Doctor AI

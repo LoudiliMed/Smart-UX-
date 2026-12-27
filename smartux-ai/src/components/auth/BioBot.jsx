@@ -11,8 +11,8 @@
 //  ensuite le soignant authentifié au composant racine.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { DB_STAFF, ACCESS_PERMISSIONS, PERM_LABELS } from "../../database";
+import { useState, useRef, useEffect, useCallback } from "react";
+import { ACCESS_PERMISSIONS, PERM_LABELS } from "../../constants/droits";
 import { ACCENT, ACCENT2, MUTED, GREEN, RED, AMBER, CARD, BORDER } from "../../constants/theme";
 import { loadModels, computeDescriptor } from "../../utils/faceRecognition";
 import {
@@ -47,9 +47,10 @@ function drawFaceBox(canvas, video) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * @param {Function} onAuth - Called with the authenticated DB_STAFF record on success
+ * @param {Function} onAuth          - Called with the authenticated staff record on success
+ * @param {boolean}  badgeDisponible - false quand le serveur a éteint le badge simulé
  */
-function BioBot({ onAuth }) {
+function BioBot({ onAuth, badgeDisponible = true }) {
   const videoRef  = useRef(null);
   const canvasRef = useRef(null);
   const animRef   = useRef(null);
@@ -58,7 +59,6 @@ function BioBot({ onAuth }) {
   const [step,          setStep]          = useState("idle");
   const [selectedUser,  setSelectedUser]  = useState(null);
   const [camError,      setCamError]      = useState(false);
-  const [searchStaff,   setSearchStaff]   = useState("");  // reserved for future staff picker UI
 
   // Auth method: "bio" | "badge" | "password"
   const [authMethod,  setAuthMethod]  = useState("bio");
@@ -69,25 +69,9 @@ function BioBot({ onAuth }) {
   const [pwdError,    setPwdError]    = useState("");
   const [pwdShowPass, setPwdShowPass] = useState(false);
 
-  // Filtered staff list (reserved for future staff-selector feature)
-  // eslint-disable-next-line no-unused-vars
-  const filteredStaff = useMemo(() => {
-    if (!searchStaff.trim()) return DB_STAFF.slice(0, 8);
-    const q = searchStaff.toLowerCase();
-    return DB_STAFF.filter(s =>
-      s.last_name.toLowerCase().includes(q) ||
-      s.first_name.toLowerCase().includes(q) ||
-      s.role_label.toLowerCase().includes(q) ||
-      (s.dept || "").toLowerCase().includes(q)
-    ).slice(0, 8);
-  }, [searchStaff]);
-
-  // eslint-disable-next-line no-unused-vars
-  const levelColor = (l) => l >= 4 ? RED : l === 3 ? AMBER : l === 2 ? ACCENT : MUTED;
-
   // ── Real face-recognition state ─────────────────────────────────────────────
   const [modelStatus,   setModelStatus]   = useState("loading"); // loading | ready | error
-  const [enrolledFaces, setEnrolledFaces] = useState([]);        // [{staff_id, employee_number, enrolled_at}] — jamais les gabarits
+  const [enrolledFaces, setEnrolledFaces] = useState([]);        // [{staff_id, employee_number, nom, enrolled_at}] — jamais les gabarits
   const [bioMode,       setBioMode]       = useState("login");   // login | enroll
   const [recogMsg,      setRecogMsg]      = useState("");        // extra feedback under the status pill
 
@@ -522,15 +506,12 @@ function BioBot({ onAuth }) {
               {bioMode === "enroll" && enrollAuthedStaff && enrolledFaces.length > 0 && (
                 <div style={{ marginTop: 18, textAlign: "left", maxWidth: 400, marginLeft: "auto", marginRight: "auto", borderTop: "1px solid #E5E7EB", paddingTop: 12 }}>
                   <div style={{ fontSize: 12, fontWeight: 700, color: MUTED, marginBottom: 8 }}>Visages enrôlés</div>
-                  {enrolledFaces.map(f => {
-                    const s = DB_STAFF.find(u => u.staff_id === f.staff_id);
-                    return (
+                  {enrolledFaces.map(f => (
                       <div key={f.staff_id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, padding: "5px 0" }}>
-                        <span>{s ? `${s.title} ${s.first_name} ${s.last_name}` : `Staff #${f.staff_id}`} <span style={{ color: MUTED }}>· {f.employee_number}</span></span>
+                        <span>{f.nom || `Soignant n° ${f.staff_id}`} <span style={{ color: MUTED }}>· {f.employee_number}</span></span>
                         <button onClick={() => removeEnrollment(f.staff_id)} style={{ background: "none", border: "none", color: RED, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>Retirer</button>
                       </div>
-                    );
-                  })}
+                  ))}
                 </div>
               )}
               </>
@@ -552,7 +533,7 @@ function BioBot({ onAuth }) {
                   <div style={{ width: 40, height: 40, border: "3px solid #fff", borderTopColor: "transparent", borderRadius: "50%", animation: "spin .8s linear infinite" }} />
                 )}
                 {step !== "granted" && step !== "verifying" && (
-                  <div style={{ color: "rgba(255,255,255,.5)", fontSize: 13 }}>Approchez votre badge</div>
+                  <div style={{ color: "rgba(255,255,255,.5)", fontSize: 13 }}>{badgeDisponible ? "Approchez votre badge" : "Aucun lecteur de badge connecté"}</div>
                 )}
                 {step === "granted" && (
                   <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke={GREEN} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
@@ -564,12 +545,16 @@ function BioBot({ onAuth }) {
               </div>
 
               <div style={{ display: "flex", justifyContent: "center", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
-                {step === "idle" && (
+                {step === "idle" && !badgeDisponible && (
+                  <div style={{ fontSize: 13, color: MUTED }}>
+                    Badge simulé désactivé sur ce site. Utilisez le mot de passe ou la biométrie.
+                  </div>
+                )}
+                {step === "idle" && badgeDisponible && (
                   <Btn variant="accent" onClick={async () => {
-                    // Badge simulé : le serveur délivre le jeton du porteur de la carte
-                    const carte = DB_STAFF.find(u => u.biometric_enrolled) || DB_STAFF[0];
+                    // Badge simulé : le serveur choisit le porteur et délivre son jeton
                     setStep("verifying");
-                    const { user, error } = await authBadge(carte.staff_id);
+                    const { user, error } = await authBadge();
                     if (error) { setStep("denied"); setRecogMsg(error); return; }
                     setSelectedUser(user);
                     setTimeout(() => { setStep("granted"); setTimeout(() => onAuth && onAuth(user), 900); }, 900);

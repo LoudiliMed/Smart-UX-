@@ -96,6 +96,19 @@ async function extraire(phrase, { contexte = null, modele = MODELE } = {}) {
   return { extraction, ms: Date.now() - t0, modele, jetons };
 }
 
+/** Appel à Groq sans contrainte de schéma : la conversation est envoyée message par message. */
+async function discuterGroq(messages, modele, temperature, signal) {
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+    body: JSON.stringify({ model: modele, messages, temperature }),
+    signal,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error?.message || `Groq HTTP ${res.status}`);
+  return data.choices?.[0]?.message?.content || "";
+}
+
 /**
  * Réponse libre du modèle (analyse IA des alertes) — même backend que l'extraction,
  * sans contrainte de schéma.
@@ -106,14 +119,7 @@ async function discuter(systeme, message, { modele = MODELE } = {}) {
   const t0 = Date.now();
   let texte;
   if (BACKEND === "groq") {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
-      body: JSON.stringify({ model: modele, messages, temperature: 0.2 }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error?.message || `Groq HTTP ${res.status}`);
-    texte = data.choices?.[0]?.message?.content;
+    texte = await discuterGroq(messages, modele, 0.2);
   } else {
     const corps = { model: modele, messages, stream: false, keep_alive: "30m", options: { temperature: 0.2, num_ctx: NUM_CTX } };
     if (AVEC_REFLEXION.test(modele)) corps.think = false;
@@ -135,7 +141,7 @@ async function streamer(messages, surJeton, { modele = MODELE, signal } = {}) {
   const t0 = Date.now();
   if (BACKEND === "groq") {
     // Groq : réponse en un bloc (le streaming SSE OpenAI n'est pas branché ici)
-    const { texte } = await discuter(messages[0].content, messages.slice(1).map((m) => m.content).join("\n\n"), { modele });
+    const texte = await discuterGroq(messages, modele, 0, signal);
     surJeton(texte);
     return { texte, ms: Date.now() - t0, jetons_prompt: null, modele };
   }
@@ -193,11 +199,12 @@ async function pipeline() {
 }
 
 let _doctor = null;
-/** Modules Doctor AI : dossier complet sourcé et vérification des réponses. */
+/** Modules Doctor AI : dossier sourcé, pseudonymes et vérification des réponses. */
 async function doctor() {
   if (!_doctor) {
-    const [dossier, verification] = await Promise.all([charger("ai/dossier.js"), charger("ai/verification.js")]);
-    _doctor = { ...dossier, ...verification };
+    const [dossier, verification, pseudonymes] = await Promise.all(
+      ["ai/dossier.js", "ai/verification.js", "ai/pseudonymes.js"].map(charger));
+    _doctor = { ...dossier, ...verification, ...pseudonymes };
   }
   return _doctor;
 }

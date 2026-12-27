@@ -106,8 +106,8 @@ cp .env.example .env
 | `LLM_NUM_CTX` | `8192` | Taille de la fenêtre de contexte |
 | `GROQ_API_KEY` | — | Obligatoire si `LLM_BACKEND=groq` |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Modèle Groq |
-| `JWT_SECRET` | valeur de développement | **À définir** sur un déploiement public |
-| `BADGE_SIMULE` | `1` | Mettre `0` pour désactiver la connexion par badge simulé |
+| `JWT_SECRET` | valeur de développement ; aléatoire en production | **À définir** sur un déploiement public, sinon chaque redémarrage ferme les sessions |
+| `BADGE_SIMULE` | allumé en développement, éteint en production | `1` pour l'allumer, `0` pour l'éteindre |
 
 **Mode Groq (sans carte graphique)** :
 
@@ -179,6 +179,10 @@ npm test -- --watchAll=false
 ```
 
 ```bash
+npm run test:api
+```
+
+```bash
 node server/nlp/evaluation.js
 ```
 
@@ -188,7 +192,8 @@ node server/doctor/evaluation-doctor.js
 
 | Commande | Contenu | Résultat attendu |
 |---|---|---|
-| `npm test` | 90 tests unitaires, sans modèle | 90 réussis |
+| `npm test` | 108 tests unitaires, sans modèle | 108 réussis |
+| `npm run test:api` | 9 tests du serveur, sans modèle | 9 réussis |
 | `evaluation.js` | 35 phrases de prescription, Ollama lancé | 35 réussies en local |
 | `evaluation-doctor.js` | 14 questions Doctor AI, dont 4 pièges | 13 réussies, pièges 4/4 |
 

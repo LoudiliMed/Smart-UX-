@@ -1,15 +1,18 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  AutocompleteInput
 //  Text input with:
-//    • Autocomplete dropdown (fuzzy match against AUTOCOMPLETE_CORPUS)
+//    • Autocomplete dropdown (phrases + patients and drugs sent by the server)
 //    • Voice recognition (Web Speech API — French)
 //    • Command history navigation (↑ / ↓)
 //  Used by WriteOut for the main prescription input bar.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { useState, useEffect, useRef } from "react";
-import { AUTOCOMPLETE_CORPUS } from "../../database";
-import { ACCENT, MUTED, BORDER, RED, CARD } from "../../constants/theme";
+import { useState, useEffect, useMemo, useRef } from "react";
+import { PHRASES_COMPLETION } from "../../constants/completion";
+import { fetchMedicaments } from "../../api/client";
+import { ACCENT, MUTED, RED, CARD } from "../../constants/theme";
+
+const AUCUN = [];
 
 /**
  * @param {string}   value
@@ -17,8 +20,9 @@ import { ACCENT, MUTED, BORDER, RED, CARD } from "../../constants/theme";
  * @param {Function} onSubmit   - (value: string) => void
  * @param {boolean}  loading    - Disables submission while loading
  * @param {string}   placeholder
+ * @param {Array}    patients   - patients proposed while typing
  */
-function AutocompleteInput({ value, onChange, onSubmit, loading, placeholder }) {
+function AutocompleteInput({ value, onChange, onSubmit, loading, placeholder, patients = AUCUN }) {
   const [suggestions, setSuggestions] = useState([]);
   const [showSugg,    setShowSugg]    = useState(false);
   const [selIdx,      setSelIdx]      = useState(-1);
@@ -28,6 +32,21 @@ function AutocompleteInput({ value, onChange, onSubmit, loading, placeholder }) 
 
   const inputRef       = useRef(null);
   const recognitionRef = useRef(null);
+
+  // ── Suggestions corpus ──────────────────────────────────────────────────
+  const [medicaments, setMedicaments] = useState([]);
+  useEffect(() => {
+    let actif = true;
+    fetchMedicaments().then((m) => { if (actif) setMedicaments(m); }).catch(() => {});   // la saisie marche sans
+    return () => { actif = false; };
+  }, []);
+  const corpus = useMemo(() => [
+    ...patients.map((p) => `patient ${p.last_name}`),
+    ...patients.map((p) => `${p.gender === "F" ? "Mme" : "M."} ${p.last_name}`),
+    ...medicaments.map((m) => m.brand),
+    ...medicaments.map((m) => m.inn),
+    ...PHRASES_COMPLETION,
+  ], [patients, medicaments]);
 
   // ── Voice recognition setup ─────────────────────────────────────────────
   useEffect(() => {
@@ -53,12 +72,12 @@ function AutocompleteInput({ value, onChange, onSubmit, loading, placeholder }) 
     if (!value.trim()) { setSuggestions([]); return; }
     const lastWord = value.split(" ").slice(-1)[0].toLowerCase();
     if (lastWord.length < 2) { setSuggestions([]); return; }
-    const matches = AUTOCOMPLETE_CORPUS.filter(s =>
+    const matches = corpus.filter(s =>
       s.toLowerCase().includes(lastWord)
     ).slice(0, 6);
     setSuggestions(matches);
     setSelIdx(-1);
-  }, [value]);
+  }, [value, corpus]);
 
   const applySuggestion = (s) => {
     const words = value.split(" ");
