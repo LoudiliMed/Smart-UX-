@@ -159,7 +159,8 @@ function Ordonnance({ r, active, user, ia }) {
   const date = new Date().toLocaleDateString("fr-FR", { day: "2-digit", month: "long", year: "numeric" });
 
   return (
-    <div style={{ alignSelf: "stretch", background: "#fff", border: `1px solid ${BORDER}`, borderRadius: 12,
+    // flexShrink 0 : dans un fil long, la carte serait rognée et l'alerte critique cachée
+    <div data-testid="ordonnance" style={{ alignSelf: "stretch", flexShrink: 0, background: "#fff", border: `1px solid ${BORDER}`, borderRadius: 12,
       boxShadow: "0 1px 6px rgba(15,76,117,.06)", overflow: "hidden" }}>
       <div style={{ padding: "12px 16px", borderBottom: `1px solid ${BORDER}`, background: "#FAFBFD" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
