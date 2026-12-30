@@ -79,8 +79,18 @@ export const authLogin = (login, password) => connexion("/api/auth", { login, pa
 /** Visage : le descripteur calculé par la caméra est comparé CÔTÉ SERVEUR. */
 export const authVisage = (descriptor) => connexion("/api/auth/visage", { descriptor });
 
-/** Badge RFID simulé (prototype, sans lecteur physique). */
-export const authBadge = (staffId) => connexion("/api/login/simulate", { staff_id: staffId });
+/** Badge RFID simulé (prototype, sans lecteur physique) : le serveur choisit le porteur. */
+export const authBadge = () => connexion("/api/login/simulate", {});
+
+/** État du serveur : { backend, modele, badge_simule }, ou null s'il ne répond pas. */
+export async function fetchSante() {
+  try {
+    const res = await fetch(`${API_BASE}/api/health`);
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Déconnexion : invalide le refresh token côté serveur et efface le jeton local. */
 export async function logout() {
@@ -94,7 +104,7 @@ export async function logout() {
 //  Un descripteur = vecteur de 128 valeurs, jamais une image. Les gabarits
 //  restent sur le serveur : la liste ne contient que les personnes enrôlées.
 
-/** [{ staff_id, employee_number, enrolled_at }] — vide si non connecté. */
+/** [{ staff_id, employee_number, nom, enrolled_at }] — vide si non connecté. */
 export async function fetchFaceDescriptors() {
   try {
     const res = await apiFetch(`${API_BASE}/api/faces`);
@@ -153,6 +163,26 @@ export const analyseIA = (etat, contexte = {}) =>
 export const validerNLP = (etat, contexte = {}, confirmer_alertes = false) =>
   postNLP("/api/nlp/v2/valider", { etat, contexte, confirmer_alertes });
 
+// ── Dossiers, médicaments, journal ────────────────────────────────────────────
+
+async function lireJSON(url) {
+  const res  = await apiFetch(`${API_BASE}${url}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
+  return data;
+}
+
+/** Liste des patients. Allergies et groupe sanguin absents si le niveau d'accès ne les permet pas. */
+export const fetchPatients = () => lireJSON("/api/patients");
+
+/** { patient, observations, constantes, imagerie } — null pour une partie non autorisée. */
+export const fetchDossier = (id) => lireJSON(`/api/patients/${encodeURIComponent(id)}`);
+
+export const fetchMedicaments = () => lireJSON("/api/medicaments");
+
+/** Journal des accès (administrateur), le plus récent d'abord. */
+export const fetchJournal = (limite = 50) => lireJSON(`/api/journal?limite=${limite}`);
+
 // ── Prescriptions ─────────────────────────────────────────────────────────────
 
 export async function fetchPrescriptions() {
@@ -169,5 +199,5 @@ export async function savePrescription(rx) {
 /** Champs modifiables : is_validated, is_cancelled, validated_at, echeance, priorite, notes. */
 export async function patchPrescription(id, changes) {
   const res = await apiFetch(`${API_BASE}/api/prescriptions/${id}`, { method: "PATCH", body: JSON.stringify(changes) });
-  if (!res.ok) throw new Error(`Erreur ${res.status}`);
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Erreur ${res.status}`);
 }

@@ -8,6 +8,9 @@ const cookieParser = require("cookie-parser");
 const crypto       = require("crypto");
 const { createAdapter } = require("./server/adapters");
 const nlpV2        = require("./server/nlp/extraction");
+const { aDroit, exiger }  = require("./server/droits");
+const { creerJournal }    = require("./server/journal");
+const { creerLimiteur }   = require("./server/limiteur");
 
 // ─── Personnel (sans mot de passe — source de vérité des réponses d'authentification)
 const STAFF_LOOKUP = [
@@ -56,7 +59,11 @@ const PORT    = Number(process.env.PORT) || 3001;
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, "sillage.db");
 const sihAdapter = createAdapter();
 
+const EN_PRODUCTION = process.env.NODE_ENV === "production";
+
 const app = express();
+// Render place un proxy devant le serveur : sans cela, tous les visiteurs auraient la même adresse
+if (EN_PRODUCTION) app.set("trust proxy", 1);
 
 // ─── CORS — en développement le front passe par le proxy CRA (même origine) ───
 //  credentials requis pour le cookie httpOnly du refresh token
@@ -65,11 +72,15 @@ app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
 
 // ─── JWT ──────────────────────────────────────────────────────────────────────
-const JWT_SECRET         = process.env.JWT_SECRET || "sillage-dev-secret-2026";
+//  Sans JWT_SECRET en production, un secret aléatoire est tiré au démarrage : le
+//  secret de développement est public (dépôt), n'importe qui pourrait forger un jeton.
+const SECRET_CHOISI      = process.env.JWT_SECRET && process.env.JWT_SECRET !== "change-me" ? process.env.JWT_SECRET : null;
+const JWT_SECRET         = SECRET_CHOISI
+  || (EN_PRODUCTION ? crypto.randomBytes(48).toString("hex") : "sillage-dev-secret-2026");
 const ACCESS_TOKEN_TTL   = "15m";   // access token : 15 minutes
 const REFRESH_TOKEN_DAYS = 7;       // refresh token : 7 jours, opaque (aléatoire, haché en base)
-if (process.env.NODE_ENV === "production" && !process.env.JWT_SECRET) {
-  console.warn("⚠ JWT_SECRET absent en production : définissez-le (render.yaml le génère).");
+if (EN_PRODUCTION && !SECRET_CHOISI) {
+  console.warn("⚠ JWT_SECRET absent en production : secret temporaire, les sessions seront perdues au redémarrage.");
 }
 
 const hashToken = (t) => crypto.createHash("sha256").update(t).digest("hex");
@@ -80,7 +91,7 @@ const expiresAt = (days) => new Date(Date.now() + days * 86400_000).toISOString(
 const REFRESH_COOKIE_OPTS = {
   httpOnly: true,
   sameSite: "strict",
-  secure:   process.env.NODE_ENV === "production",
+  secure:   EN_PRODUCTION,
   path:     "/api",
   maxAge:   REFRESH_TOKEN_DAYS * 86400_000,
 };
@@ -174,6 +185,9 @@ db.exec(`
   );
 `);
 
+// Journal des accès (table access_log)
+const { tracer, lire: lireJournal } = creerJournal(db);
+
 // Migration des bases existantes : colonnes ajoutées au fil du projet
 const colonnes = new Set(db.prepare("PRAGMA table_info(prescriptions)").all().map((c) => c.name));
 for (const [nom, type] of [
@@ -198,26 +212,51 @@ const trouverSoignant = (login) => {
     u.last_name.toLowerCase() === q || u.employee_number.toLowerCase() === q || u.first_name.toLowerCase() === q);
 };
 
+/** Personne concernée par la connexion, pour le journal (échecs compris). */
+const noterSoignant = (req, staff, methode) => { req.journal = { staff_id: staff?.staff_id ?? null, cible: methode }; };
+
+// Limite des essais : 5 échecs par compte et par adresse, 30 par adresse (15 min)
+const essaisCompte  = creerLimiteur({ essais: 5 });
+const essaisAdresse = creerLimiteur({ essais: 30 });
+
+const refuserSiBloque = (res, ...attentes) => {
+  const attente = Math.max(...attentes);
+  if (!attente) return false;
+  res.set("Retry-After", String(attente));
+  res.status(429).json({ error: `Trop d'essais. Réessayez dans ${Math.ceil(attente / 60)} min.` });
+  return true;
+};
+
 // POST /api/auth — mot de passe (alias historique : /api/login)
 function connexionMotDePasse(req, res) {
   const { login, password } = req.body;
-  if (!login || !password) return res.status(400).json({ error: "Identifiants manquants." });
+  if (typeof login !== "string" || typeof password !== "string" || !login || !password) {
+    return res.status(400).json({ error: "Identifiants manquants." });
+  }
   const staff = trouverSoignant(login);
+  noterSoignant(req, staff, "mot de passe");
+  const cle = `${req.ip}|${staff ? staff.staff_id : login.trim().toLowerCase().slice(0, 60)}`;
+  if (refuserSiBloque(res, essaisCompte.attente(cle), essaisAdresse.attente(req.ip))) return undefined;
   const cred = staff && db.prepare("SELECT password_hash FROM staff_credentials WHERE staff_id = ?").get(staff.staff_id);
   if (!cred || !verifyPassword(password, cred.password_hash)) {
+    essaisCompte.echec(cle);
+    essaisAdresse.echec(req.ip);
     return res.status(401).json({ error: "Identifiant ou mot de passe incorrect." });
   }
+  essaisCompte.succes(cle);
   return issueTokens(staff, res);
 }
-app.post("/api/auth", connexionMotDePasse);
-app.post("/api/login", connexionMotDePasse);
+app.post("/api/auth", tracer("CONNEXION"), connexionMotDePasse);
+app.post("/api/login", tracer("CONNEXION"), connexionMotDePasse);
 
 // POST /api/auth/visage — reconnaissance faciale décidée CÔTÉ SERVEUR : le
 // navigateur envoie le descripteur calculé par la caméra ; les gabarits enrôlés
 // ne quittent jamais le serveur.
 const SEUIL_VISAGE = 0.55;   // distance euclidienne (face-api.js recommande 0,6 ; resserré)
-app.post("/api/auth/visage", (req, res) => {
+app.post("/api/auth/visage", tracer("CONNEXION"), (req, res) => {
   const { descriptor } = req.body;
+  noterSoignant(req, null, "visage");
+  if (refuserSiBloque(res, essaisAdresse.attente(req.ip))) return undefined;
   if (!Array.isArray(descriptor) || descriptor.length !== 128 || !descriptor.every(Number.isFinite)) {
     return res.status(400).json({ error: "Descripteur facial invalide (128 valeurs attendues)." });
   }
@@ -227,18 +266,26 @@ app.post("/api/auth/visage", (req, res) => {
     const d = Math.sqrt(ref.reduce((s, v, i) => s + (v - descriptor[i]) ** 2, 0));
     if (!meilleur || d < meilleur.d) meilleur = { staff_id: r.staff_id, d };
   }
-  if (!meilleur || meilleur.d >= SEUIL_VISAGE) return res.status(401).json({ error: "Identité non reconnue — accès refusé." });
+  if (!meilleur || meilleur.d >= SEUIL_VISAGE) {
+    essaisAdresse.echec(req.ip);
+    return res.status(401).json({ error: "Identité non reconnue — accès refusé." });
+  }
   const staff = STAFF_LOOKUP.find((s) => s.staff_id === meilleur.staff_id);
   if (!staff) return res.status(401).json({ error: "Visage reconnu mais employé introuvable dans la base." });
+  noterSoignant(req, staff, "visage");
   return issueTokens(staff, res);
 });
 
 // POST /api/login/simulate — lecture de badge simulée (prototype sans lecteur RFID).
-// Désactivable en déploiement public : BADGE_SIMULE=0
-app.post("/api/login/simulate", (req, res) => {
-  if (process.env.BADGE_SIMULE === "0") return res.status(403).json({ error: "Badge simulé désactivé." });
-  const staff = STAFF_LOOKUP.find((s) => s.staff_id === Number(req.body.staff_id));
-  if (!staff) return res.status(404).json({ error: "Utilisateur non trouvé" });
+//  Il ouvre une session SANS mot de passe : éteint en production, sauf BADGE_SIMULE=1.
+//  Le porteur est toujours le même médecin de démonstration : le navigateur ne le choisit pas.
+const BADGE_SIMULE  = process.env.BADGE_SIMULE ? process.env.BADGE_SIMULE === "1" : !EN_PRODUCTION;
+const PORTEUR_BADGE = 1;
+app.post("/api/login/simulate", tracer("CONNEXION"), (req, res) => {
+  noterSoignant(req, null, "badge simulé");
+  if (!BADGE_SIMULE) return res.status(403).json({ error: "Badge simulé désactivé sur ce site." });
+  const staff = STAFF_LOOKUP.find((s) => s.staff_id === PORTEUR_BADGE);
+  noterSoignant(req, staff, "badge simulé");
   return issueTokens(staff, res);
 });
 
@@ -260,9 +307,13 @@ app.post("/api/refresh", (req, res) => {
 });
 
 // POST /api/logout — invalide le refresh token côté serveur
-app.post("/api/logout", (req, res) => {
+app.post("/api/logout", tracer("DECONNEXION"), (req, res) => {
   const token = req.cookies?.refresh_token;
-  if (token) db.prepare("DELETE FROM refresh_tokens WHERE token_hash = ?").run(hashToken(token));
+  if (token) {
+    const session = db.prepare("SELECT staff_id FROM refresh_tokens WHERE token_hash = ?").get(hashToken(token));
+    req.journal = { staff_id: session?.staff_id ?? null };
+    db.prepare("DELETE FROM refresh_tokens WHERE token_hash = ?").run(hashToken(token));
+  }
   res.clearCookie("refresh_token", { path: "/api" });
   res.json({ success: true });
 });
@@ -270,15 +321,21 @@ app.post("/api/logout", (req, res) => {
 // ─── Enrôlement facial (authentifié) ─────────────────────────────────────────
 //  Chacun enrôle son propre visage ; un administrateur (niveau 5) peut gérer
 //  ceux des autres. La liste ne renvoie jamais les descripteurs.
+const nomSoignant = (id) => {
+  const s = STAFF_LOOKUP.find((x) => x.staff_id === id);
+  return s ? [s.title, s.first_name, s.last_name].filter(Boolean).join(" ") : null;
+};
 const peutGererVisage = (req, staffId) => req.user.staff_id === staffId || req.user.access_level >= 5;
 
 app.get("/api/faces", verifyToken, (req, res) => {
-  res.json(db.prepare("SELECT staff_id, employee_number, enrolled_at FROM face_descriptors").all());
+  const enroles = db.prepare("SELECT staff_id, employee_number, enrolled_at FROM face_descriptors").all();
+  res.json(enroles.map((f) => ({ ...f, nom: nomSoignant(f.staff_id) })));
 });
 
-app.post("/api/faces", verifyToken, (req, res) => {
+app.post("/api/faces", verifyToken, tracer("ENROLEMENT_VISAGE"), (req, res) => {
   const { descriptor } = req.body;
   const staff_id = Number.isInteger(req.body.staff_id) ? req.body.staff_id : req.user.staff_id;
+  req.journal = { cible: `soignant ${staff_id}` };
   if (!peutGererVisage(req, staff_id)) return res.status(403).json({ error: "Vous ne pouvez enrôler que votre propre visage." });
   if (!Array.isArray(descriptor) || descriptor.length !== 128 || !descriptor.every(Number.isFinite)) {
     return res.status(400).json({ error: "descriptor (128 valeurs) requis" });
@@ -291,8 +348,9 @@ app.post("/api/faces", verifyToken, (req, res) => {
   res.json({ success: true });
 });
 
-app.delete("/api/faces/:staffId", verifyToken, (req, res) => {
+app.delete("/api/faces/:staffId", verifyToken, tracer("SUPPRESSION_VISAGE"), (req, res) => {
   const staff_id = Number(req.params.staffId);
+  req.journal = { cible: `soignant ${staff_id}` };
   if (!peutGererVisage(req, staff_id)) return res.status(403).json({ error: "Action réservée à l'intéressé ou à un administrateur." });
   db.prepare("DELETE FROM face_descriptors WHERE staff_id = ?").run(staff_id);
   res.json({ success: true });
@@ -300,9 +358,19 @@ app.delete("/api/faces/:staffId", verifyToken, (req, res) => {
 
 // ─── Prescriptions ────────────────────────────────────────────────────────────
 
-app.get("/api/prescriptions", verifyToken, (req, res) => {
+/** Prescripteur affiché sur l'ordonnance : le navigateur n'a pas la liste du personnel. */
+const prescripteurDe = (id) => {
+  const s = STAFF_LOOKUP.find((x) => x.staff_id === id);
+  if (!s) return null;
+  const { title, first_name, last_name, role_label, specialty, dept, employee_number } = s;
+  return { title, first_name, last_name, role_label, specialty, dept, employee_number };
+};
+
+app.get("/api/prescriptions", verifyToken, tracer("LECTURE_PRESCRIPTIONS"), exiger("PAT_VIEW_MEDS"), (req, res) => {
   const rows = db.prepare("SELECT * FROM prescriptions ORDER BY created_at DESC").all();
-  res.json(rows.map((r) => ({ ...r, is_validated: !!r.is_validated, is_cancelled: !!r.is_cancelled })));
+  res.json(rows.map((r) => ({
+    ...r, is_validated: !!r.is_validated, is_cancelled: !!r.is_cancelled, prescripteur: prescripteurDe(r.prescripteur_id),
+  })));
 });
 
 const COLONNES_PRESCRIPTION = [
@@ -314,7 +382,7 @@ const COLONNES_PRESCRIPTION = [
   "fois_par_jour", "nb_jours", "echeance", "indication_clinique", "urgence", "prescripteur_id",
 ];
 const INSERT_PRESCRIPTION = db.prepare(
-  `INSERT OR REPLACE INTO prescriptions (${COLONNES_PRESCRIPTION.join(", ")})
+  `INSERT INTO prescriptions (${COLONNES_PRESCRIPTION.join(", ")})
    VALUES (${COLONNES_PRESCRIPTION.map((c) => `@${c}`).join(", ")})`,
 );
 
@@ -326,16 +394,34 @@ const insererPrescription = (rx, prescripteurId) => INSERT_PRESCRIPTION.run({
   prescripteur_id: prescripteurId ?? null,
 });
 
-app.post("/api/prescriptions", verifyToken, (req, res) => {
-  insererPrescription(req.body, req.user.staff_id);
-  res.json({ success: true });
+// Création directe (hors Write out) : réservée aux prescripteurs. Le numéro et la date
+// viennent du serveur, et la ligne est toujours « à valider ».
+app.post("/api/prescriptions", verifyToken, tracer("CREATION_PRESCRIPTION"), exiger("PAT_PRESCRIBE"), (req, res) => {
+  const prescription_id = Date.now() * 10;
+  req.journal = { patient_id: req.body.patient_id, cible: `prescription ${prescription_id}` };
+  insererPrescription({
+    ...req.body, prescription_id, created_at: new Date().toISOString(),
+    is_validated: false, is_cancelled: false, validated_at: null,
+  }, req.user.staff_id);
+  res.json({ success: true, prescription_id });
 });
 
 // PATCH — liste blanche : les noms de colonnes ne viennent plus du client
-const MODIFIABLES = ["is_validated", "is_cancelled", "validated_at", "echeance", "priorite", "notes"];
-app.patch("/api/prescriptions/:id", verifyToken, (req, res) => {
+// Marquer un acte comme fait : équipe soignante (niveau 3). Annuler ou changer l'ordre : prescripteur (niveau 4).
+const DROIT_PAR_CHAMP = {
+  is_validated: "PAT_EDIT_CLINICAL", validated_at: "PAT_EDIT_CLINICAL",
+  is_cancelled: "PAT_PRESCRIBE", echeance: "PAT_PRESCRIBE", priorite: "PAT_PRESCRIBE", notes: "PAT_PRESCRIBE",
+};
+const MODIFIABLES = Object.keys(DROIT_PAR_CHAMP);
+app.patch("/api/prescriptions/:id", verifyToken, tracer("MODIFICATION_PRESCRIPTION"), async (req, res) => {
   const champs = Object.keys(req.body).filter((k) => MODIFIABLES.includes(k));
+  const ligne = db.prepare("SELECT patient_id FROM prescriptions WHERE prescription_id = ?").get(Number(req.params.id));
+  req.journal = { patient_id: ligne?.patient_id, cible: `prescription ${req.params.id} : ${champs.join(", ") || "aucun champ"}` };
+  for (const c of champs) {
+    if (!(await aDroit(req, DROIT_PAR_CHAMP[c]))) return res.status(403).json({ error: `Droit insuffisant pour modifier « ${c} ».` });
+  }
   if (!champs.length) return res.status(400).json({ error: `Champs modifiables : ${MODIFIABLES.join(", ")}` });
+  if (!ligne) return res.status(404).json({ error: "Prescription introuvable." });
   const valeurs = Object.fromEntries(champs.map((k) => [k,
     ["is_validated", "is_cancelled"].includes(k) ? (req.body[k] ? 1 : 0) : req.body[k]]));
   db.prepare(`UPDATE prescriptions SET ${champs.map((k) => `${k} = @${k}`).join(", ")} WHERE prescription_id = @id`)
@@ -352,7 +438,7 @@ app.patch("/api/prescriptions/:id", verifyToken, (req, res) => {
 //      critique non confirmée, puis enregistre les lignes.
 const prescriptionsActives = () => db.prepare("SELECT * FROM prescriptions WHERE is_cancelled = 0").all();
 
-app.post("/api/nlp/v2", verifyToken, async (req, res) => {
+app.post("/api/nlp/v2", verifyToken, tracer("WRITE_OUT_ANALYSE"), exiger("PAT_VIEW_CLINICAL"), async (req, res) => {
   try {
     const { texte, contexte = {}, etat, question, saisies } = req.body;
     const P = await nlpV2.pipeline();
@@ -385,6 +471,7 @@ app.post("/api/nlp/v2", verifyToken, async (req, res) => {
     }
 
     const resultat = P.analyser(nouvelEtat, contexte, prescriptionsActives());
+    req.journal = { patient_id: resultat.patient?.patient?.patient_id };
     // Pas d'ordre ancré dans la phrase : le code tranche selon l'intention détectée
     const filtre = etat ? null : P.decider(resultat, nouvelEtat.intention);
     res.json({ ...resultat, ...(filtre && { filtre }), meta: { modele: nlpV2.MODELE, extraction_ms } });
@@ -397,7 +484,7 @@ app.post("/api/nlp/v2", verifyToken, async (req, res) => {
 // Analyse IA du dossier — complément non bloquant des règles : le LLM relit le
 // dossier anonymisé (H-{id}) et l'ordonnance pour signaler ce que les règles ne
 // voient pas (grossesse, insuffisance rénale évoquée dans une note, âge…).
-app.post("/api/nlp/v2/analyse-ia", verifyToken, async (req, res) => {
+app.post("/api/nlp/v2/analyse-ia", verifyToken, tracer("WRITE_OUT_ANALYSE_IA"), exiger("PAT_VIEW_CLINICAL"), async (req, res) => {
   try {
     const { etat, contexte = {} } = req.body;
     if (!etat?.ordres) return res.status(400).json({ error: "État manquant" });
@@ -410,6 +497,7 @@ app.post("/api/nlp/v2/analyse-ia", verifyToken, async (req, res) => {
     if (r.patient.statut !== "ok" || !medicaments.length) return res.json({ alertes: [], ignoree: true });
 
     const patient = r.patient.patient;
+    req.journal = { patient_id: patient.patient_id };
     const dossier = buildDossierContext(patient, actifs.filter((rx) => rx.patient_id === patient.patient_id));
     const dejaSignale = r.alertes.filter((a) => a.gravite !== "INFO").map((a) => `- ${a.message}`).join("\n");
     const message =
@@ -434,15 +522,16 @@ app.post("/api/nlp/v2/analyse-ia", verifyToken, async (req, res) => {
   }
 });
 
-app.post("/api/nlp/v2/valider", verifyToken, async (req, res) => {
+app.post("/api/nlp/v2/valider", verifyToken, tracer("WRITE_OUT_VALIDATION"), exiger("PAT_VIEW_CLINICAL"), async (req, res) => {
   const { etat, contexte = {}, confirmer_alertes = false } = req.body;
   if (!etat?.ordres) return res.status(400).json({ error: "État manquant" });
   const P = await nlpV2.pipeline();
   const resultat = P.analyser(etat, contexte, prescriptionsActives());
+  req.journal = { patient_id: resultat.patient?.patient?.patient_id };
 
   // Prescrire, modifier ou arrêter un traitement exige le droit de prescription (niveau 4)
   const prescrit = resultat.ordres.some((o) => ["prescrire", "modifier", "arreter"].includes(o.type));
-  if (prescrit && (req.user.access_level ?? 0) < 4) return res.status(403).json({ error: "Droit de prescription requis" });
+  if (prescrit && !(await aDroit(req, "PAT_PRESCRIBE"))) return res.status(403).json({ error: "Droit de prescription requis" });
   if (!resultat.pret) return res.status(409).json({ error: "Ordre incomplet", questions: resultat.questions });
   if (resultat.bloquant && !confirmer_alertes) {
     return res.status(409).json({ error: "Alerte critique non confirmée", alertes: resultat.alertes.filter((a) => a.gravite === "CRITIQUE") });
@@ -452,7 +541,8 @@ app.post("/api/nlp/v2/valider", verifyToken, async (req, res) => {
   const lignes = P.lignesPrescription(resultat)
     .map((l, i) => ({ ...l, prescription_id: base + i, prescripteur_id: req.user.staff_id }));
   db.transaction((rows) => rows.forEach((r) => insererPrescription(r, req.user.staff_id)))(lignes);
-  res.json({ lignes });
+  req.journal.cible = `prescriptions ${lignes.map((l) => l.prescription_id).join(", ")}`;
+  res.json({ lignes: lignes.map((l) => ({ ...l, prescripteur: prescripteurDe(l.prescripteur_id) })) });
 });
 
 // ─── Doctor AI — dossier complet, sourcé, vérifié ─────────────────────────────
@@ -460,9 +550,10 @@ app.post("/api/nlp/v2/valider", verifyToken, async (req, res) => {
 //  Flux SSE d'objets JSON : { t } fragment, puis { fin, sources, verification, meta }
 //  ou { erreur }. Le contexte (tous les patients, filtré par les droits) est
 //  construit ici : le navigateur n'envoie que la question.
-app.post("/api/doctor-ai", verifyToken, async (req, res) => {
+app.post("/api/doctor-ai", verifyToken, tracer("DOCTOR_AI"), async (req, res) => {
   const { question, historique = [], focus_patient_id = null } = req.body;
   if (!question?.trim()) return res.status(400).json({ error: "Question vide" });
+  req.journal = { patient_id: focus_patient_id };
 
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
@@ -476,24 +567,31 @@ app.post("/api/doctor-ai", verifyToken, async (req, res) => {
     const D = await nlpV2.doctor();
     const { promptDoctorAI } = await nlpV2.prompts();
     const soignant = STAFF_LOOKUP.find((s) => s.staff_id === req.user.staff_id) || { access_level: req.user.access_level };
+    // Modèle hors de l'établissement : dossier, question et historique parlent tous de « H-{id} » ;
+    // les noms sont remis dans la réponse, ici, avant l'envoi au navigateur.
+    const externe   = nlpV2.BACKEND === "groq";
+    const versModele  = externe ? D.pseudonymiser : (t) => t;
+    const versSoignant = (t) => (externe ? D.restituer(D.normaliserTypographie(t)) : D.normaliserTypographie(t));
     const { texte: dossier, sources } = D.construireDossier({
       prescriptions: db.prepare("SELECT * FROM prescriptions ORDER BY created_at").all(),
       niveau: req.user.access_level,
-      pseudonymiser: nlpV2.BACKEND === "groq",      // données hors de l'établissement : identités masquées
+      pseudonymiser: externe,
       focus: focus_patient_id,
     });
     const messages = [
       { role: "system", content: `${promptDoctorAI(soignant)}\n\n=== DOSSIER ===\n${dossier}` },
-      ...historique.slice(-6).map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: String(m.texte).slice(0, 2000) })),
-      { role: "user", content: question },
+      ...historique.slice(-6).map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: versModele(String(m.texte).slice(0, 2000)) })),
+      { role: "user", content: versModele(question) },
     ];
-    const r = await nlpV2.streamer(messages, (t) => envoyer({ t }), { signal: abandon.signal });
+    const r = await nlpV2.streamer(messages, (t) => envoyer({ t: versSoignant(t) }), { signal: abandon.signal });
     const v = D.verifierReponse(r.texte, sources, { aujourdhui: new Date() });
     envoyer({
       fin: true,
-      sources: v.citees.map((id) => sources[id]),
-      verification: { ok: v.ok, invalides: v.invalides, problemes: v.problemes },
-      meta: { modele: r.modele, ms: r.ms, jetons_contexte: r.jetons_prompt },
+      sources: v.citees.map((id) => ({
+        ...sources[id], libelle: versSoignant(sources[id].libelle), texte: versSoignant(sources[id].texte),
+      })),
+      verification: { ok: v.ok, invalides: v.invalides, problemes: v.problemes.map((p) => ({ ...p, texte: versSoignant(p.texte) })) },
+      meta: { backend: nlpV2.BACKEND, modele: r.modele, ms: r.ms, jetons_contexte: r.jetons_prompt },
     });
   } catch (e) {
     if (!abandon.signal.aborted) {
@@ -509,33 +607,56 @@ const routeSIH = (lire) => async (req, res) => {
   try { res.json(await lire(req)); } catch (e) { res.status(502).json({ error: e.message }); }
 };
 
-app.get("/api/patients", verifyToken, routeSIH(() => sihAdapter.getPatients()));
-app.get("/api/patients/:id", verifyToken, async (req, res) => {
+// L'identité suffit pour la liste ; allergies et groupe sanguin sont des données cliniques.
+const masquerClinique = ({ allergies, blood_type, ...identite }) => identite;
+const patientVisible  = async (req, p) => ((await aDroit(req, "PAT_VIEW_CLINICAL")) ? p : masquerClinique(p));
+const noterPatient    = (req, res, next) => { req.journal = { patient_id: req.params.id }; next(); };
+
+app.get("/api/patients", verifyToken, tracer("LECTURE_LISTE_PATIENTS"), exiger("PAT_VIEW_ID"),
+  routeSIH(async (req) => Promise.all((await sihAdapter.getPatients()).map((p) => patientVisible(req, p)))));
+
+// Dossier d'un patient : chaque partie n'est lue que si le soignant y a droit (null sinon)
+app.get("/api/patients/:id", verifyToken, noterPatient, tracer("LECTURE_DOSSIER"), exiger("PAT_VIEW_ID"), async (req, res) => {
   try {
     const patient = await sihAdapter.getPatient(req.params.id);
     if (!patient) return res.status(404).json({ error: "Patient introuvable." });
+    const [clinique, image] = await Promise.all([aDroit(req, "PAT_VIEW_CLINICAL"), aDroit(req, "PAT_VIEW_IMAGING")]);
     const [observations, constantes, imagerie] = await Promise.all([
-      sihAdapter.getObservations(req.params.id),
-      sihAdapter.getConstantes(req.params.id),
-      sihAdapter.getImagerie(req.params.id),
+      clinique ? sihAdapter.getObservations(req.params.id) : null,
+      clinique ? sihAdapter.getConstantes(req.params.id) : null,
+      image ? sihAdapter.getImagerie(req.params.id) : null,
     ]);
-    res.json({ patient, observations, constantes, imagerie });
+    return res.json({ patient: await patientVisible(req, patient), observations, constantes, imagerie });
   } catch (e) {
-    res.status(502).json({ error: e.message });
+    return res.status(502).json({ error: e.message });
   }
 });
-app.get("/api/patients/:id/observations", verifyToken, routeSIH((req) => sihAdapter.getObservations(req.params.id)));
-app.get("/api/patients/:id/constantes", verifyToken, routeSIH((req) => sihAdapter.getConstantes(req.params.id)));
-app.get("/api/patients/:id/imagerie", verifyToken, routeSIH((req) => sihAdapter.getImagerie(req.params.id)));
+app.get("/api/patients/:id/observations", verifyToken, noterPatient, tracer("LECTURE_OBSERVATIONS"), exiger("PAT_VIEW_CLINICAL"),
+  routeSIH((req) => sihAdapter.getObservations(req.params.id)));
+app.get("/api/patients/:id/constantes", verifyToken, noterPatient, tracer("LECTURE_CONSTANTES"), exiger("PAT_VIEW_CLINICAL"),
+  routeSIH((req) => sihAdapter.getConstantes(req.params.id)));
+app.get("/api/patients/:id/imagerie", verifyToken, noterPatient, tracer("LECTURE_IMAGERIE"), exiger("PAT_VIEW_IMAGING"),
+  routeSIH((req) => sihAdapter.getImagerie(req.params.id)));
 app.get("/api/medicaments", verifyToken, routeSIH(() => sihAdapter.getMedicaments()));
 
-// GET /api/health — sonde Render, et modèle de langage utilisé
+// GET /api/journal — journal des accès, réservé aux administrateurs (lecture seule)
+app.get("/api/journal", verifyToken, tracer("LECTURE_JOURNAL"), exiger("SYS_AUDIT"), (req, res) => {
+  const limite = Math.min(Math.max(Number(req.query.limite) || 100, 1), 500);
+  res.json(lireJournal(limite).map((l) => ({ ...l, soignant: l.staff_id == null ? null : nomSoignant(l.staff_id) })));
+});
+
+// GET /api/health — sonde Render, modèle de langage utilisé, badge simulé disponible ou non
 app.get("/api/health", (req, res) => {
-  res.json({ ok: true, backend: nlpV2.BACKEND, modele: nlpV2.MODELE });
+  res.json({ ok: true, backend: nlpV2.BACKEND, modele: nlpV2.MODELE, badge_simule: BADGE_SIMULE });
 });
 
 // ─── Front React (build de production) — après toutes les routes /api ─────────
 app.use(express.static(path.join(__dirname, "build")));
 app.get(/^\/(?!api).*/, (req, res) => res.sendFile(path.join(__dirname, "build", "index.html")));
 
-app.listen(PORT, () => console.log(`Serveur SILLAGE sur http://localhost:${PORT}`));
+// Démarrage direct (node server.js) ; les tests chargent l'application sans ouvrir le port
+if (require.main === module) {
+  app.listen(PORT, () => console.log(`Serveur SILLAGE sur http://localhost:${PORT}`));
+}
+
+module.exports = { app, db };

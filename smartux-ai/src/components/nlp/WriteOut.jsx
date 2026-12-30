@@ -228,7 +228,8 @@ function Ordonnance({ r, active, user, ia, onCompleter, occupe }) {
   const date = new Date().toLocaleDateString("fr-FR", { day: "2-digit", month: "long", year: "numeric" });
 
   return (
-    <div style={{ alignSelf: "stretch", background: "#fff", border: `1px solid ${BORDER}`, borderRadius: 12,
+    // flexShrink 0 : dans un fil long, la carte serait rognée et l'alerte critique cachée
+    <div data-testid="ordonnance" style={{ alignSelf: "stretch", flexShrink: 0, background: "#fff", border: `1px solid ${BORDER}`, borderRadius: 12,
       boxShadow: "0 1px 6px rgba(15,76,117,.06)", overflow: "hidden" }}>
       <div style={{ padding: "12px 16px", borderBottom: `1px solid ${BORDER}`, background: "#FAFBFD" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -276,7 +277,7 @@ function Ordonnance({ r, active, user, ia, onCompleter, occupe }) {
   );
 }
 
-export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirChat, patient = null, user = null }) {
+export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirChat, patient = null, patients, user = null }) {
   const [input, setInput]       = useState("");
   const [fil, setFil]           = useState([]);      // messages affichés
   const [courant, setCourant]   = useState(null);    // dernier résultat d'analyse
@@ -524,6 +525,7 @@ export default function WriteOut({ onPrescription, onPatientResolved, onOuvrirCh
 
       <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 14 }}>
         <AutocompleteInput
+          patients={patients}
           value={input}
           onChange={setInput}
           onSubmit={envoyer}

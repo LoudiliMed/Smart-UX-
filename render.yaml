@@ -19,6 +19,10 @@ services:
       # Secret de signature des jetons, généré par Render au premier déploiement
       - key: JWT_SECRET
         generateValue: true
+      # Le badge simulé ouvre une session sans mot de passe : éteint en ligne.
+      # Mettre "1" seulement le temps d'une démonstration.
+      - key: BADGE_SIMULE
+        value: "0"
       - key: NODE_ENV
         value: production
       - key: SIH_ADAPTER

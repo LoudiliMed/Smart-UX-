@@ -2,11 +2,11 @@
 //  ObservationsPanel
 //  Accordion of clinical notes and vital-sign time-series per patient.
 //  Notes are grouped by category; the latest vitals row is highlighted.
-//  Reads DB_OBSERVATIONS, DB_CONSTANTES, DB_PATIENTS from the static database.
+//  Data comes from the server (hooks/useDossiers), already filtered by access level.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useState } from "react";
-import { DB_PATIENTS, DB_OBSERVATIONS, DB_CONSTANTES, KNOWN_ALLERGIES } from "../../database";
+import EtatDonnees from "../ui/EtatDonnees";
 import { ACCENT, CARD, BORDER, MUTED, RED, GREEN } from "../../constants/theme";
 
 /** Blood-type → accent colour. */
@@ -20,23 +20,22 @@ const BLOOD_COLORS = {
 /** Clinical note category → badge colour. */
 const CAT_COLOR = { "Entrée": ACCENT, "Évolution": MUTED, "Urgence": RED, "Sortie": GREEN };
 
-function ObservationsPanel() {
-  const [expanded, setExpanded] = useState(() =>
-    Object.fromEntries(DB_PATIENTS.map(p => [p.patient_id, true]))
-  );
+function ObservationsPanel({ patients = [], dossiers = {}, chargement = false, erreur = null }) {
+  const [replies, setReplies] = useState({});   // tous ouverts par défaut
+  const toggle = (id) => setReplies(prev => ({ ...prev, [id]: !prev[id] }));
 
-  const toggle = (id) => setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
+  const interdit = !chargement && patients.length > 0 && patients.every(p => dossiers[p.patient_id]?.observations === null);
+  if (chargement || erreur || interdit) return <EtatDonnees chargement={chargement} erreur={erreur} interdit={interdit} />;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {DB_PATIENTS.map(p => {
-        const notes      = DB_OBSERVATIONS.filter(o => o.patient_id === p.patient_id);
-        const constantes = DB_CONSTANTES
-          .filter(c => c.patient_id === p.patient_id)
+      {patients.map(p => {
+        const notes      = dossiers[p.patient_id]?.observations || [];
+        const constantes = [...(dossiers[p.patient_id]?.constantes || [])]
           .sort((a, b) => new Date(b.date) - new Date(a.date));
-        const allergies  = KNOWN_ALLERGIES[p.patient_id] || [];
+        const allergies  = p.allergies || [];
         const age        = new Date().getFullYear() - new Date(p.date_of_birth).getFullYear();
-        const isOpen     = !!expanded[p.patient_id];
+        const isOpen     = !replies[p.patient_id];
 
         return (
           <div key={p.patient_id} style={{

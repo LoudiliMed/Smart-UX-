@@ -34,8 +34,8 @@ Toutes sont décrites dans [`.env.example`](.env.example).
 | `LLM_NUM_CTX` | `8192` | Fenêtre de contexte commune à tous les appels |
 | `OLLAMA_URL` | `http://localhost:11434` | Serveur Ollama |
 | `GROQ_API_KEY` · `GROQ_MODEL` | — · `openai/gpt-oss-120b` | Si `LLM_BACKEND=groq` |
-| `JWT_SECRET` | secret de dev | **Obligatoire en production** |
-| `BADGE_SIMULE` | activé | `0` pour désactiver le badge simulé |
+| `JWT_SECRET` | secret de dev ; aléatoire en production | **À définir en production** (sinon sessions perdues au redémarrage) |
+| `BADGE_SIMULE` | allumé en dev, éteint en production | `1` pour l'allumer, `0` pour l'éteindre |
 | `CORS_ORIGIN` | `http://localhost:3000` | Origine autorisée du front |
 | `PORT` · `DB_PATH` | `3001` · `sillage.db` | Serveur et base SQLite |
 | `REACT_APP_API_URL` | `""` | Base d'URL de l'API côté front (vide = même origine) |
@@ -55,6 +55,7 @@ Ressources FHIR consommées : `Patient`, `AllergyIntolerance`, `Medication`, `Ob
 - Mots de passe hachés côté serveur (scrypt + sel aléatoire, comparaison à temps constant) dans `staff_credentials`
 - Jeton JWT (15 min) + refresh token opaque en cookie httpOnly (7 jours, rotation, haché en base)
 - Reconnaissance faciale comparée côté serveur ; enrôlement de son propre visage après connexion par mot de passe
+- 5 échecs par compte, puis 15 min d'attente ; droits vérifiés route par route ; accès journalisés dans `access_log`
 - Session persistée en `sessionStorage` tant que le jeton est valide ; déconnexion après 15 min d'inactivité
 - Comptes de démonstration : voir le [README principal](../README.md#comptes-disponibles)
 

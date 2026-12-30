@@ -17,6 +17,7 @@ import { useMemo } from "react";
 
 import { exporterDocuments, categorie } from "../../utils/pdf";
 import { ACCENT, CARD, BORDER, MUTED, RED, AMBER, GREEN } from "../../constants/theme";
+import { aDroit } from "../../constants/droits";
 import Badge from "../ui/Badge";
 
 /**
@@ -33,6 +34,9 @@ function RxTab({ prescriptions, onUpdate, user = null }) {
     exporterDocuments(prescriptions.filter((r) =>
       r.patient_id === rx.patient_id && r.created_at === rx.created_at && categorie(r) === type), user, type);
   };
+  // Mêmes règles que le serveur : l'équipe soignante valide, seul un prescripteur annule
+  const peutValider = aDroit(user?.access_level, "PAT_EDIT_CLINICAL");
+  const peutAnnuler = aDroit(user?.access_level, "PAT_PRESCRIBE");
   const now        = new Date();
   const THIRTY_MIN = 30 * 60 * 1000;
 
@@ -187,7 +191,7 @@ function RxTab({ prescriptions, onUpdate, user = null }) {
             )}
             {!rx.is_validated && !rx.is_cancelled && (
               <>
-                <button
+                {peutValider && <button
                   onClick={() => onUpdate(rx.prescription_id, {
                     is_validated: true, validated_at: new Date().toISOString(),
                   })}
@@ -195,15 +199,15 @@ function RxTab({ prescriptions, onUpdate, user = null }) {
                     background: GREEN, color: "#fff", fontSize: 12, fontWeight: 600,
                     cursor: "pointer", fontFamily: "'DM Sans', sans-serif" }}>
                   Valider
-                </button>
-                <button
+                </button>}
+                {peutAnnuler && <button
                   onClick={() => onUpdate(rx.prescription_id, { is_cancelled: true })}
                   style={{ padding: "6px 14px", borderRadius: 8,
                     border: "1px solid #E5E7EB", background: "#fff",
                     color: RED, fontSize: 12, fontWeight: 600,
                     cursor: "pointer", fontFamily: "'DM Sans', sans-serif" }}>
                   Annuler
-                </button>
+                </button>}
               </>
             )}
             {rx.is_cancelled && (

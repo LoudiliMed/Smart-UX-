@@ -1,11 +1,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  ImageriePanel
 //  Grid of imaging exams grouped by patient, filterable by status.
-//  Reads DB_IMAGERIE and DB_PATIENTS from the static database.
+//  Data comes from the server (hooks/useDossiers), already filtered by access level.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useState } from "react";
-import { DB_PATIENTS, DB_IMAGERIE, KNOWN_ALLERGIES } from "../../database";
+import EtatDonnees from "../ui/EtatDonnees";
 import { ACCENT, CARD, BORDER, MUTED, RED, AMBER, GREEN } from "../../constants/theme";
 
 /** Blood-type → accent colour. */
@@ -32,8 +32,11 @@ const ExamIcon = () => (
 /** Status filter button pills. */
 const FILTERS = ["Tout", "En attente", "Disponible", "Réalisé"];
 
-function ImageriePanel() {
+function ImageriePanel({ patients = [], dossiers = {}, chargement = false, erreur = null }) {
   const [filter, setFilter] = useState("Tout");
+
+  const interdit = !chargement && patients.length > 0 && patients.every(p => dossiers[p.patient_id]?.imagerie === null);
+  if (chargement || erreur || interdit) return <EtatDonnees chargement={chargement} erreur={erreur} interdit={interdit} />;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -54,14 +57,14 @@ function ImageriePanel() {
       </div>
 
       {/* ── Patient sections ── */}
-      {DB_PATIENTS.map(p => {
-        const examens = DB_IMAGERIE.filter(e =>
-          e.patient_id === p.patient_id && (filter === "Tout" || e.status === filter)
+      {patients.map(p => {
+        const examens = (dossiers[p.patient_id]?.imagerie || []).filter(e =>
+          filter === "Tout" || e.status === filter
         );
         if (examens.length === 0) return null;
 
         const age       = new Date().getFullYear() - new Date(p.date_of_birth).getFullYear();
-        const allergies = KNOWN_ALLERGIES[p.patient_id] || [];
+        const allergies = p.allergies || [];
 
         return (
           <div key={p.patient_id} style={{
