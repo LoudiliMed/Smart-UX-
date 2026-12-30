@@ -14,9 +14,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import {
-  DB_PATIENTS, DB_OBSERVATIONS, DB_CONSTANTES, DB_IMAGERIE, DB_STAFF, KNOWN_ALLERGIES,
+  DB_PATIENTS, DB_OBSERVATIONS, DB_CONSTANTES, DB_IMAGERIE, DB_STAFF, KNOWN_ALLERGIES, KNOWN_PREGNANCIES,
 } from "../database.js";
 import { aDroit } from "../constants/droits.js";
+import { controlesQuestion } from "./controles.js";
 
 const date = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "date inconnue");
 const heure = (iso) => (iso && iso.length > 10 ? ` ${iso.slice(11, 16)}` : "");
@@ -47,10 +48,11 @@ function lignePrescription(rx) {
  * @param {number} options.niveau         niveau d'accès du soignant (1 à 5)
  * @param {boolean} options.pseudonymiser remplacer les identités par H-{id}
  * @param {number|null} options.focus     patient ouvert à l'écran
+ * @param {string} options.question       question posée : ajoute le contrôle du médicament qu'elle cite
  * @param {Date}   options.aujourdhui
  * @returns {{ texte: string, sources: Object<string, {id, type, patient_id, libelle, texte}> }}
  */
-export function construireDossier({ prescriptions = [], niveau = 1, pseudonymiser = false, focus = null, aujourdhui = new Date() } = {}) {
+export function construireDossier({ prescriptions = [], niveau = 1, pseudonymiser = false, focus = null, question = "", aujourdhui = new Date() } = {}) {
   const droits = permissionsDe(niveau);
   const sources = {};
   const lignes = [];
@@ -77,19 +79,24 @@ export function construireDossier({ prescriptions = [], niveau = 1, pseudonymise
     const identite = pseudonymiser
       ? `${nom(p)}, ${age(p)} ans, ${p.gender === "F" ? "femme" : "homme"}`
       : `${nom(p)}, ${p.gender === "F" ? "née" : "né"} le ${date(p.date_of_birth)} (${age(p)} ans), ${p.gender === "F" ? "femme" : "homme"}, ${p.ipp}`;
+    const grossesse = KNOWN_PREGNANCIES[p.patient_id];
     const allergies = (KNOWN_ALLERGIES[p.patient_id] || []).join(", ") || "aucune connue";
     ajouter(`P${p.patient_id}`, "patient", p.patient_id, `Fiche patient — ${nom(p)}`,
       `${identite}, ${p.ward}, chambre ${p.room}` +
-      (droits.clinique ? `, groupe sanguin ${p.blood_type}. Allergies : ${allergies}.` : "."));
+      (droits.clinique
+        ? `, groupe sanguin ${p.blood_type}. Allergies : ${allergies}.${grossesse ? ` Grossesse en cours : ${grossesse.sa} SA au ${date(grossesse.date)}.` : ""}`
+        : ". Allergies, diagnostics, traitements : non accessibles avec les droits de ce soignant."));
 
     if (droits.clinique) {
       for (const o of DB_OBSERVATIONS.filter((x) => x.patient_id === p.patient_id).sort((a, b) => a.date.localeCompare(b.date))) {
         ajouter(`OBS-${o.id}`, "note", p.patient_id, `Note du ${date(o.date)} — ${o.author}`,
           `Note clinique de ${nom(p)}, ${date(o.date)}${heure(o.date)}, ${o.category}, par ${o.author} : ${o.text}`);
       }
-      for (const c of DB_CONSTANTES.filter((x) => x.patient_id === p.patient_id).sort((a, b) => a.date.localeCompare(b.date))) {
+      const constantes = DB_CONSTANTES.filter((x) => x.patient_id === p.patient_id).sort((a, b) => a.date.localeCompare(b.date));
+      for (const [i, c] of constantes.entries()) {
+        const rang = i === 0 ? " (premières mesures, à l'arrivée)" : i === constantes.length - 1 ? " (dernières mesures)" : "";
         ajouter(`CST-${c.id}`, "constantes", p.patient_id, `Constantes du ${date(c.date)}`,
-          `Constantes de ${nom(p)}, ${date(c.date)}${heure(c.date)} : TA ${c.ta} mmHg, FC ${c.fc}/min, température ${c.temp} °C, SpO2 ${c.spo2} %, poids ${c.poids} kg`);
+          `Constantes de ${nom(p)}, ${date(c.date)}${heure(c.date)}${rang} : TA ${c.ta} mmHg, FC ${c.fc}/min, température ${c.temp} °C, SpO2 ${c.spo2} %, poids ${c.poids} kg`);
       }
     }
     if (droits.imagerie) {
@@ -108,6 +115,12 @@ export function construireDossier({ prescriptions = [], niveau = 1, pseudonymise
       }
       if (!rxs.length) lignes.push(`Aucune prescription enregistrée dans SILLAGE pour ${nom(p)}.`);
     }
+  }
+  if (droits.clinique && droits.traitements) {
+    controlesQuestion(question, { prescriptions, focus, nom }).forEach((c, i) => {
+      if (i === 0) lignes.push("", "Contrôles faits par SILLAGE pour la question posée (à reprendre tels quels dans la réponse) :");
+      ajouter(`CTL-${i + 1}`, "controle", c.patient.patient_id, "Contrôle automatique SILLAGE", c.texte);
+    });
   }
   return { texte: lignes.join("\n"), sources };
 }

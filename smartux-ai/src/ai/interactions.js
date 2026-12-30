@@ -36,7 +36,7 @@ const GROUP_MATCHERS = {
 };
 
 /** Returns the list of group keys a drug belongs to. */
-function groupsOf(med) {
+export function groupsOf(med) {
   const inn = (med.inn || "").toLowerCase();
   return Object.entries(GROUP_MATCHERS)
     .filter(([, match]) => match(med.category || "", inn))
@@ -58,6 +58,9 @@ const RULES = [
     reco: "association déconseillée — préférer le paracétamol" },
   { pair: ["AVK", "AOD"],             severity: "CRITIQUE",
     mecanisme: "double anticoagulation — risque hémorragique majeur",
+    reco: "ne jamais associer deux anticoagulants oraux" },
+  { pair: ["AOD", "AOD"],             severity: "CRITIQUE",
+    mecanisme: "double anticoagulation orale directe — risque hémorragique majeur",
     reco: "ne jamais associer deux anticoagulants oraux" },
   { pair: ["AVK", "HEPARINE"],        severity: "CRITIQUE",
     mecanisme: "double anticoagulation (acceptable uniquement en relais encadré avec surveillance INR)",

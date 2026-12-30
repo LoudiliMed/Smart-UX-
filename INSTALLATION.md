@@ -192,10 +192,10 @@ node server/doctor/evaluation-doctor.js
 
 | Commande | Contenu | Résultat attendu |
 |---|---|---|
-| `npm test` | 108 tests unitaires, sans modèle | 108 réussis |
+| `npm test` | 159 tests unitaires, sans modèle | 159 réussis |
 | `npm run test:api` | 9 tests du serveur, sans modèle | 9 réussis |
 | `evaluation.js` | 35 phrases de prescription, Ollama lancé | 35 réussies en local |
-| `evaluation-doctor.js` | 14 questions Doctor AI, dont 4 pièges | 13 réussies, pièges 4/4 |
+| `evaluation-doctor.js` | 14 questions Doctor AI, dont 4 pièges | 12 réussies, pièges 4/4 |
 
 ---
 

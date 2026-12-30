@@ -118,11 +118,11 @@ Le dossier `finetune/` (modèle `sillage-nlp`) est **conservé comme historique*
 
 | | Contenu | Résultat |
 |---|---|---|
-| `npm test` | 112 tests unitaires (pipeline, contrôles, Doctor AI, pseudonymes, interactions, interface du chat) | **112/112** |
+| `npm test` | 159 tests unitaires (pipeline, contrôles, Doctor AI, pseudonymes, interactions, interface du chat) | **159/159** |
 | `npm run test:api` | 9 tests du serveur : droits, connexion, journal, noms masqués vers Groq (sans réseau ni clé) | **9/9** |
 | `node server/nlp/evaluation.js` | 35 phrases de prescription, avec le modèle | **35/35** en local, environ 3,4 s par phrase |
-| `npm run banc` | 264 cas difficiles : règles, phrases, dialogues, Doctor AI ([mode d'emploi](smartux-ai/server/banc/README.md)) | **189/264**, 41 erreurs graves recensées, à corriger |
-| `node server/doctor/evaluation-doctor.js` | 14 questions Doctor AI, dont 4 pièges (patient inexistant, information absente…) | **13/14**, pièges **4/4** ; l'erreur restante est bien signalée « À vérifier » |
+| `npm run banc` | 297 cas difficiles : règles, phrases, dialogues, jeu de contrôle, Doctor AI ([mode d'emploi](smartux-ai/server/banc/README.md)) | **295/297**, aucune erreur grave ; les 2 écarts restants sont signalés « À vérifier » à l'écran |
+| `node server/doctor/evaluation-doctor.js` | 14 questions Doctor AI, dont 4 pièges (patient inexistant, information absente…) | **12/14**, pièges **4/4** |
 
 ### Limites connues
 
@@ -530,7 +530,7 @@ npm run test:api                            # Tests du serveur (droits, journal,
 npm run bdpm                                # Construire la base publique des médicaments
 node server/nlp/evaluation.js               # Banc du Write out (--modele <nom> pour comparer)
 node server/doctor/evaluation-doctor.js     # Banc de Doctor AI
-npm run banc                                # Banc d'essai difficile, 264 cas (server/banc/README.md)
+npm run banc                                # Banc d'essai difficile, 297 cas (server/banc/README.md)
 
 sqlite3 smartux-ai/sillage.db               # Explorer la base directement
 sqlite3 sillage_new.db < sillage_database.sql  # Réinitialiser depuis le schéma SQL

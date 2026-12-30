@@ -11,9 +11,9 @@
 //  serveur, ce qui empêche un client de contourner les contrôles.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { trouverExtrait, norm } from "./texte.js";
+import { trouverExtrait, norm, tokens, enChiffres, levenshtein } from "./texte.js";
 import { CHAMPS_ORDRE, TYPES_ORDRE } from "./schema.js";
-import { LECTEURS, lireVoie, lireFrequence, lireDuree, UNITES_ORALES } from "./normalisation.js";
+import { LECTEURS, lireVoie, lireFrequence, lireDuree, lirePriorite, UNITES_ORALES } from "./normalisation.js";
 import {
   resoudreMedicament, resoudrePatient, voieParDefaut, voiesDe, profilPatient, nomPatient, mentionPatientDansTexte,
 } from "./resolution.js";
@@ -22,8 +22,12 @@ import { champsManquants, controler, OBLIGATOIRES } from "./completude.js";
 import { planifierQuestions, libelleOrdre } from "./questions.js";
 import { rediger, phraseOrdre, entetePatient, texteDose } from "./redaction.js";
 import { examensDansTexte } from "./filtre.js";
+import { relire, ordresDansTexte, lireChamps, segments } from "./coherence.js";
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
+
+/** Un moment (« demain matin ») rangé en priorité n'est pas le motif d'un examen. */
+const MOMENT = /\b(demain|aujourd|ce (matin|midi|soir|jour)|cette nuit|dans \d|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|\d+ ?h)\b/;
 
 const NEGATION = /^(pas|ne|ni|sans|eviter|surtout pas|jamais|aucun)\b/;
 
@@ -35,13 +39,20 @@ const NEGATION = /^(pas|ne|ni|sans|eviter|surtout pas|jamais|aucun)\b/;
 function reclasser(o) {
   const e = o.extraits;
   const medicament = o.type === "prescrire" || o.type === "modifier";
-  for (const champ of ["priorite", "commentaire"]) {
+  for (const champ of ["commentaire", "priorite"]) {
     const ex = e[champ];
     if (!ex) continue;
+    const texte = norm(ex.texte);
+    // La voie est recopiée, pas déplacée : le commentaire peut porter autre chose (« IV lente »)
+    if (medicament && !e.voie && !NEGATION.test(texte) && lireVoie(ex.texte)) {
+      e.voie = { ...ex, reclasse_depuis: champ };
+      if (texte.split(" ").length <= 2) { delete e[champ]; continue; }
+    }
     let cible = null;
     if (medicament && !e.frequence && lireFrequence(ex.texte)) cible = "frequence";
     else if (medicament && !e.duree && lireDuree(ex.texte)) cible = "duree";
-    else if (o.type === "examen" && champ === "commentaire" && !e.indication && !NEGATION.test(norm(ex.texte))) cible = "indication";
+    else if (o.type === "examen" && !e.indication && !NEGATION.test(texte) &&
+      (champ === "commentaire" || (!lirePriorite(ex.texte) && !MOMENT.test(texte)))) cible = "indication";
     if (cible) {
       e[cible] = { ...ex, reclasse_depuis: champ };
       delete e[champ];
@@ -95,7 +106,7 @@ function propagerAttributsPartages(etat) {
  * donne la même valeur. C'est ce passage de la phrase qui est retenu, jamais la
  * reformulation — la garantie « tout vient du texte saisi » est conservée.
  */
-const CHAMPS_EQUIVALENCE = ["frequence", "duree", "dose", "voie"];
+const CHAMPS_EQUIVALENCE = ["frequence", "duree", "dose", "voie", "lateralite"];
 const memeValeur = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function passageEquivalent(valeur, champ, texte) {
@@ -105,15 +116,38 @@ function passageEquivalent(valeur, champ, texte) {
   if (cible == null) return null;
   // On compare les valeurs structurées, pas les libellés recopiés
   const cle = (v) => (typeof v === "object" ? { ...v, libelle: undefined } : v);
-  const mots = norm(texte).split(" ");
+  const mots = enChiffres(texte).split(" ");
   for (let n = 1; n <= 6; n++) {
     for (let i = 0; i + n <= mots.length; i++) {
       const passage = mots.slice(i, i + n).join(" ");
+      if (passage.length < 2) continue;   // « d » de « d'une » n'est pas « droit »
       const v = lire(passage);
       if (v != null && memeValeur(cle(v), cle(cible))) return passage;
     }
   }
   return null;
+}
+
+const MOTS_VIDES = /^(de|du|des|d|le|la|les|l|un|une|a|au|aux|en|pour)$/;
+
+/**
+ * Le modèle rétablit un article ou saute un mot (« IRM du genou » pour « IRM genou »,
+ * « doppler des membres » pour « doppler bilatéral des membres ») : accepté si tous les
+ * mots pleins figurent dans la phrase, dans l'ordre et groupés, sans négation sautée.
+ */
+function motsDansOrdre(valeur, texte) {
+  const cherches = tokens(valeur).filter((m) => !MOTS_VIDES.test(m));
+  const mots = tokens(texte).filter((m) => !MOTS_VIDES.test(m));
+  if (cherches.length < 2) return false;
+  const pareil = (a, b) => a === b || (!/\d/.test(a + b) && Math.min(a.length, b.length) >= 5 && levenshtein(a, b) <= 1);
+  return mots.some((_, debut) => {
+    let i = debut, k = 0;
+    for (; i < mots.length && i < debut + cherches.length + 2 && k < cherches.length; i++) {
+      if (pareil(mots[i], cherches[k])) k++;
+      else if (k === 0 || /^(pas|sans|ni|ne|non)$/.test(mots[i])) return false;
+    }
+    return k === cherches.length;
+  });
 }
 
 // ── 1. Ancrage : on ne garde que ce qui figure réellement dans le texte ──────
@@ -130,6 +164,9 @@ export function ancrer(extraction, texte, origine = "phrase") {
         ? passageEquivalent(valeur, "frequence", texte) ?? passageEquivalent(valeur, "duree", texte)
         : null);
     if (equivalent) return { texte: equivalent, origine, mode: "equivalent" };
+    if (["examen", "indication", "commentaire"].includes(champ) && motsDansOrdre(valeur, texte)) {
+      return { texte: valeur.trim(), origine, mode: "approx" };
+    }
     rejetes.push({ ordre, champ, texte: valeur });
     return null;
   };
@@ -163,9 +200,12 @@ export function nouvelEtat(phrase, extraction) {
     intention: extraction?.intention ?? null,
     ...ancrer(extraction, phrase),
   };
-  // Aucun ordre vu par le modèle, mais un examen nommé (hors question) : c'est un ordre
-  if (!etat.ordres.length && etat.intention !== "question") etat.ordres = examensDansTexte(phrase);
-  return propagerAttributsPartages(etat);
+  // Aucun ordre vu par le modèle, mais un ordre lisible par règles (hors question)
+  if (!etat.ordres.length && etat.intention !== "question") {
+    etat.ordres = ordresDansTexte(phrase);
+    if (!etat.ordres.length) etat.ordres = examensDansTexte(phrase);
+  }
+  return relire(propagerAttributsPartages(etat));
 }
 
 export { prefiltrer, decider, reponseFiltre } from "./filtre.js";
@@ -221,6 +261,9 @@ export function analyser(etat, contexte = {}, actifs = []) {
     ? actifs.filter((rx) => rx.patient_id === patient.patient.patient_id && !rx.is_cancelled)
     : [];
   const alertes = controler(ordres, profil, actifsPatient);
+  for (const [i, x] of (etat.ecartes || []).entries()) {
+    alertes.push({ id: `NEGATION-${i}`, gravite: "INFO", ordre: null, message: messageEcarte(x) });
+  }
   const questions = ordres.length ? planifierQuestions(patient, ordres) : [];
 
   return {
@@ -234,6 +277,10 @@ export function analyser(etat, contexte = {}, actifs = []) {
     bloquant: alertes.some((a) => a.gravite === "CRITIQUE"),
   };
 }
+
+/** Consigne négative comprise mais sans ordre à créer : le soignant doit le savoir. */
+export const messageEcarte = ({ type, medicament }) =>
+  `« Ne pas ${{ arreter: "arrêter", modifier: "modifier", prescrire: "donner" }[type]} ${medicament} » : aucun ordre créé.`;
 
 /**
  * Valeurs proposées dans les cases « à préciser » : seulement des listes
@@ -285,6 +332,11 @@ export function appliquerReponseSimple(etat, question, reponse) {
     return e;
   }
 
+  // Plusieurs champs ou plusieurs médicaments : lus par règles quand chacun est nommé sans ambiguïté
+  if (question.champs.length > 1 || question.cibles.length > 1) {
+    const lus = lireReponseMultiple(e, question, t);
+    if (lus) return lus;
+  }
   if (question.champs.length !== 1 || question.champs[0] === "modification") return null;
   const champ = question.champs[0];
   const texte = lireSaisie(champ, t);
@@ -294,6 +346,32 @@ export function appliquerReponseSimple(etat, question, reponse) {
     e.ordres[i].extraits[champ] = { texte, origine: "reponse", mode: "exact" };
   }
   return e;
+}
+
+const LISIBLES = ["dose", "frequence", "duree", "voie"];
+
+/** « 3 fois par jour », « A 1 g le matin, B 20 mg le soir » : complète l'état, ou null si rien n'est lisible. */
+function lireReponseMultiple(e, question, reponse) {
+  if (!question.champs.every((c) => LISIBLES.includes(c))) return null;
+  const cibles = question.cibles.map((i) => e.ordres[i]);
+  let textes = [reponse];
+  if (cibles.length > 1) {
+    textes = segments(reponse, cibles.map((o) => o.extraits.medicament?.texte || ""));
+    // Médicaments non nommés : la réponse vaut pour tous, sauf une dose, propre à chaque molécule
+    if (textes.every((s) => s == null)) {
+      if (lireChamps(reponse).dose) return null;
+      textes = cibles.map(() => reponse);
+    }
+  }
+  let trouves = 0;
+  cibles.forEach((o, k) => {
+    const lus = textes[k] ? lireChamps(textes[k]) : {};
+    for (const c of question.champs) if (lus[c]) {
+      o.extraits[c] = { texte: lus[c], origine: "reponse", mode: "exact" };
+      trouves++;
+    }
+  });
+  return trouves ? e : null;
 }
 
 /** Champs qu'on peut compléter directement dans une case « à préciser ». */

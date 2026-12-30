@@ -7,8 +7,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { norm } from "./texte.js";
-import { REGIONS_LATERALISEES } from "./normalisation.js";
-import { checkLocalInteractions } from "../ai/interactions.js";
+import { REGIONS_LATERALISEES, lireDose, lireFrequence } from "./normalisation.js";
+import { checkLocalInteractions, groupsOf, resolveDrug } from "../ai/interactions.js";
 import { dosagesDisponibles, dosageRealisable } from "./referentiel.js";
 
 /** Champs obligatoires par type d'ordre. */
@@ -54,20 +54,56 @@ export function champsManquants(ordre) {
 }
 
 // ── Doses maximales journalières (adulte) ────────────────────────────────────
-//  Clé : DCI normalisée. Valeur : fonction du profil patient → mg / 24 h.
+//  Clé : DCI normalisée. Valeur : fonction (profil, voie) → mg / 24 h.
 const DOSES_MAX = {
   paracetamol: (p) => (p?.poids != null && p.poids < 50 ? Math.round(60 * p.poids) : 4000),
   ibuprofene:  () => 2400,
   ketoprofene: () => 300,
   tramadol:    () => 400,
+  rivaroxaban: () => 30,
+  apixaban:    () => 20,
+  bisoprolol:  () => 20,
+  amlodipine:  () => 10,
+  ramipril:    () => 10,
+  lisinopril:  () => 80,
+  atorvastatine: () => 80,
+  furosemide:  () => 1000,
+  metformine:  () => 3000,
+  clonazepam:  () => 20,
+  levetiracetam: () => 3000,
+  // Pas de maximum officiel (dose adaptée à l'INR, à la douleur) : seuils d'alerte prudents
+  warfarine:   () => 20,
+  morphine:    (p, voie) => (voie === "Per os" ? 240 : 120),
 };
+/** Au-delà de ce multiple du plus fort dosage oral commercialisé, erreur d'un facteur 10 probable. */
+const FACTEUR_SUSPECT = 5;
 
-const enGrammes = (mg) => (mg >= 1000 ? `${+(mg / 1000).toFixed(2)} g` : `${mg} mg`);
+const enGrammes = (mg) => (mg >= 1000 ? `${+(mg / 1000).toFixed(2)} g` : `${+mg.toFixed(2)} mg`);
+
+// ── Grossesse ────────────────────────────────────────────────────────────────
+//  [concerné ?, terme minimal en SA, raison]. Contre-indications classiques des RCP.
+const GROSSESSE = [
+  [(g) => g.includes("AINS"), 24, "toxicité rénale et cardiaque pour le fœtus dès 24 SA"],
+  [(g) => g.includes("IEC"), 14, "atteinte rénale fœtale aux 2e et 3e trimestres"],
+  [(g, dci) => dci.includes("valproate"), 0, "malformations et troubles du développement"],
+  [(g) => g.includes("AVK"), 0, "malformations et hémorragies fœtales"],
+  [(g) => g.includes("AOD"), 0, "passage placentaire et risque hémorragique"],
+  [(g) => g.includes("STATINE"), 0, "traitement contre-indiqué pendant la grossesse"],
+];
+
+/** mg par 24 h, en tenant compte de prises inégales (« 2 le matin et 1 le soir »). */
+const parJour = (dose, freq) => dose.mg * (freq.unites_par_jour ?? freq.prises_par_jour);
+
+/** Traitement en cours déjà arrivé à son terme, d'après sa ligne rédigée (« pendant 5 jours »). */
+function termine(rx) {
+  const jours = /pendant (\d+) jours?/.exec(rx.notes || "")?.[1];
+  return !!jours && !!rx.created_at && Date.now() > new Date(rx.created_at).getTime() + (Number(jours) + 1) * 86400_000;
+}
 
 /**
  * Contrôles de sécurité sur l'ensemble des ordres d'un message.
  * @param ordres         ordres analysés (avec valeurs résolues)
- * @param profil         { poids, age, allergies } du patient, ou null
+ * @param profil         { poids, age, allergies, grossesse } du patient, ou null
  * @param actifs         prescriptions en cours du patient (base)
  */
 export function controler(ordres, profil, actifs = []) {
@@ -86,6 +122,12 @@ export function controler(ordres, profil, actifs = []) {
       .map((o) => o.extraits.allergene.texte),
   ].map((a) => norm(a).replace(/^(l|la|le|les|aux?|a)\s+/, "")).filter((a) => a.length >= 4);
 
+  // Traitements en cours, sauf ceux arrêtés dans ce message
+  const arretes = ordres.filter((x) => x.type === "arreter" && x.valeurs.medicament?.med)
+    .map((x) => norm(x.valeurs.medicament.med.inn));
+  const dciDe = (rx) => norm(resolveDrug(rx.drug_name_free)?.inn ?? rx.drug_name_free);
+  const enCours = actifs.filter((rx) => !arretes.some((inn) => dciDe(rx) === inn || norm(rx.drug_name_free).includes(inn)));
+
   for (const o of ordres) {
     if (!["prescrire", "modifier"].includes(o.type)) continue;
     const res = o.valeurs.medicament;
@@ -99,6 +141,14 @@ export function controler(ordres, profil, actifs = []) {
         id: `ALLERGIE-${o.index}`, gravite: "CRITIQUE", ordre: o.index,
         message: `Allergie connue (${allergene}) : ${med ? `${med.brand} (${med.category})` : o.extraits.medicament.texte} est contre-indiqué.`,
       });
+    }
+
+    // Grossesse
+    const terme = profil?.grossesse?.sa;
+    const risque = med && terme != null && GROSSESSE.find(([concerne, sa]) => terme >= sa && concerne(groupsOf(med), norm(med.inn)));
+    if (risque) {
+      ajouter({ id: `GROSSESSE-${o.index}`, gravite: "CRITIQUE", ordre: o.index,
+        message: `Grossesse en cours (${terme} SA) : ${med.brand} (${med.inn}) est contre-indiqué — ${risque[2]}.` });
     }
 
     // Hors livret (connu de la base nationale) ou introuvable, voie inhabituelle, substitution de forme
@@ -127,10 +177,8 @@ export function controler(ordres, profil, actifs = []) {
 
     // Interactions : traitements en cours (sauf ceux arrêtés dans ce message) + autres ordres du message
     if (o.type === "prescrire" && med) {
-      const arretes = ordres.filter((x) => x.type === "arreter" && x.valeurs.medicament?.med)
-        .map((x) => norm(x.valeurs.medicament.med.inn));
       const autres = [
-        ...actifs.filter((rx) => !arretes.some((inn) => norm(rx.drug_name_free).includes(inn))),
+        ...enCours,
         ...medsMessage.filter((m) => m.ordre !== o).map((m) => ({ drug_name_free: m.med.brand, medicament_id: m.med.id })),
       ];
       for (const a of checkLocalInteractions(med.brand, autres)) {
@@ -146,18 +194,39 @@ export function controler(ordres, profil, actifs = []) {
     if (!dose?.mg || !freq?.prises_par_jour) continue;
     const cle = norm(med.inn);
     const cumul = parDci.get(cle) || { total: 0, ordres: [], med };
-    cumul.total += dose.mg * freq.prises_par_jour;
+    cumul.total += parJour(dose, freq);
+    cumul.voie ??= ordre.valeurs.voie;
     cumul.ordres.push(ordre.index);
     parDci.set(cle, cumul);
   }
-  for (const [cle, { total, ordres: idx, med }] of parDci) {
-    const max = DOSES_MAX[cle]?.(profil);
-    if (max && total > max) {
-      const base = profil?.poids != null && profil.poids < 50 ? ` (60 mg/kg/j pour ${profil.poids} kg)` : "";
-      ajouter({
-        id: `DOSEMAX-${cle}`, gravite: "CRITIQUE", ordre: idx[0],
-        message: `${med.inn} : ${enGrammes(total)} par 24 h prescrits, au-delà du maximum de ${enGrammes(max)}${base}.`,
-      });
+  for (const [cle, { total, ordres: idx, med, voie }] of parDci) {
+    const max = DOSES_MAX[cle]?.(profil, voie);
+    if (!max) continue;
+    // La même molécule déjà en cours s'ajoute (Doliprane au dossier + Perfalgan prescrit)
+    const dejaPrescrit = enCours
+      .filter((rx) => [null, undefined, "prescrire", "modifier"].includes(rx.action) && dciDe(rx) === cle && !termine(rx))
+      .reduce((s, rx) => {
+        const dose = lireDose(rx.dosage), freq = lireFrequence(rx.frequency);
+        return dose?.mg && freq ? s + parJour(dose, freq) : s;
+      }, 0);
+    if (total + dejaPrescrit <= max) continue;
+    const base = profil?.poids != null && profil.poids < 50 && cle === "paracetamol" ? ` (60 mg/kg/j pour ${profil.poids} kg)` : "";
+    ajouter({
+      id: `DOSEMAX-${cle}`, gravite: "CRITIQUE", ordre: idx[0],
+      message: dejaPrescrit
+        ? `${med.inn} : ${enGrammes(total)} par 24 h prescrits en plus des ${enGrammes(dejaPrescrit)} déjà en cours, soit ${enGrammes(total + dejaPrescrit)} pour un maximum de ${enGrammes(max)}${base}. Arrêter ou adapter l'un des deux.`
+        : `${med.inn} : ${enGrammes(total)} par 24 h prescrits, au-delà du maximum de ${enGrammes(max)}${base}.`,
+    });
+  }
+
+  // Molécule sans maximum connu ici : une prise très au-dessus de tout dosage oral existant
+  for (const { ordre, med } of medsMessage) {
+    const { dose, voie } = ordre.valeurs;
+    if (!dose?.mg || voie !== "Per os" || DOSES_MAX[norm(med.inn)]) continue;
+    const fort = Math.max(0, ...dosagesDisponibles(med, voie).map((d) => d.mg || 0));
+    if (fort && dose.mg > FACTEUR_SUSPECT * fort) {
+      ajouter({ id: `DOSEX-${ordre.index}`, gravite: "CRITIQUE", ordre: ordre.index,
+        message: `${med.brand} ${enGrammes(dose.mg)} par prise : ${Math.round(dose.mg / fort)} fois le plus fort dosage commercialisé (${enGrammes(fort)}). Erreur de dose probable.` });
     }
   }
 

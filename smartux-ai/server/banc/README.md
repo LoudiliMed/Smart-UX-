@@ -28,6 +28,20 @@ C'est le nombre d'erreurs graves qu'il faut faire baisser en premier.
 **Cache.** Les réponses du modèle sont gardées dans `.cache/`. Après un changement de règle, tout est renoté en
 quelques secondes ; après un changement de prompt ou de modèle, le modèle est rappelé. `--sans-cache` force le rappel.
 
+## Résultats (ministral-3:8b)
+
+| Suite | Avant les corrections | Après |
+|---|---|---|
+| `regles` | 86/119 | 119/119 |
+| `phrases` | 77/112 | 112/112 |
+| `dialogues` | 7/10 | 10/10 |
+| `controle` | 4/33 | 31/33 à la première lecture, puis 33/33 |
+| `doctor` | 19/23 | 21/23 |
+
+Le chiffre le plus honnête est **31/33** : ces phrases n'avaient pas été regardées pendant les corrections. Les autres
+suites ont servi à corriger, leur score mesure surtout l'absence de régression. Le jeu de contrôle est maintenant connu
+lui aussi : en écrire un nouveau avant la prochaine série de corrections.
+
 ## Règles à respecter
 
 - Ne jamais copier une phrase du banc dans le prompt ni dans des données d'entraînement (LoRA). Le banc refuse de

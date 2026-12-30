@@ -577,13 +577,21 @@ app.post("/api/doctor-ai", verifyToken, tracer("DOCTOR_AI"), async (req, res) =>
       niveau: req.user.access_level,
       pseudonymiser: externe,
       focus: focus_patient_id,
+      question,
     });
     const messages = [
       { role: "system", content: `${promptDoctorAI(soignant)}\n\n=== DOSSIER ===\n${dossier}` },
       ...historique.slice(-6).map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: versModele(String(m.texte).slice(0, 2000)) })),
       { role: "user", content: versModele(question) },
     ];
-    const r = await nlpV2.streamer(messages, (t) => envoyer({ t: versSoignant(t) }), { signal: abandon.signal });
+    // Sans droit clinique, la réponse est relue avant l'affichage : le modèle peut inventer
+    // une allergie qui ne figure même pas dans le dossier qu'il a reçu.
+    const clinique = D.permissionsDe(req.user.access_level).clinique;
+    const r = await nlpV2.streamer(messages, (t) => { if (clinique) envoyer({ t: versSoignant(t) }); }, { signal: abandon.signal });
+    if (!clinique) {
+      r.texte = D.protegerSansDroit(r.texte);
+      envoyer({ t: versSoignant(r.texte) });
+    }
     const v = D.verifierReponse(r.texte, sources, { aujourdhui: new Date() });
     envoyer({
       fin: true,

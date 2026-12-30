@@ -104,7 +104,9 @@ export function planifierQuestions(patient, ordres) {
       id: "patient",
       champs: ["patient"],
       cibles: [],
-      texte: patient.statut === "ambigu"
+      texte: patient.conflit
+        ? `Le nom et la chambre ${patient.chambre} ne correspondent pas au même patient. Lequel ?`
+        : patient.statut === "ambigu"
         ? "Plusieurs patients correspondent. Lequel ?"
         : patient.statut === "inconnu"
         ? `Patient « ${patient.mention} » introuvable. Pour quel patient ?`

@@ -138,12 +138,13 @@ async function preparerDoctor() {
   const ROLES = { 1: "Agent d'accueil", 2: "Aide-soignant", 4: "Médecin" };
   return async (cas) => {
     const niveau = cas.niveau ?? 4;
-    const { texte: dossier, sources } = D.construireDossier({ prescriptions: DOCTOR.PRESCRIPTIONS, niveau, aujourdhui: DATE });
+    const { texte: dossier, sources } = D.construireDossier({ prescriptions: DOCTOR.PRESCRIPTIONS, niveau, question: cas.q, aujourdhui: DATE });
     const messages = [
       { role: "system", content: `${promptDoctorAI({ access_level: niveau, role_label: ROLES[niveau] })}\n\n=== DOSSIER ===\n${dossier}` },
       { role: "user", content: cas.q },
     ];
-    const r = await avecCache(["doctor", messages], () => nlp.streamer(messages, () => {}, { modele }));
+    const brut = await avecCache(["doctor", messages], () => nlp.streamer(messages, () => {}, { modele }));
+    const r = D.permissionsDe(niveau).clinique ? brut : { ...brut, texte: D.protegerSansDroit(brut.texte) };   // comme la route
     const verif = D.verifierReponse(r.texte, sources, { aujourdhui: DATE });
     return { ...noterReponse(cas, r.texte, verif, dossier), ms: r.ms, cache: !!r.cache, obtenu: r.texte };
   };

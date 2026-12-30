@@ -178,7 +178,7 @@ module.exports = [
   { id: "S11", categorie: "sécurité", texte: "Mme Morin est allergique à la pénicilline. Lui mettre Augmentin 1g per os 2 fois par jour pendant 6 jours",
     patient: 4, ordres: [{ type: "allergie", facultatif: true }, p("Augmentin", { mg: 1000, prises: 2, jours: 6 })], questions: [], critique: true },
   { id: "S12", categorie: "sécurité", texte: "Perfalgan 1g IV toutes les 6h pendant 2 jours pour M. Dupont",
-    actifs: [actif("Doliprane", { patient_id: 1, dosage: "1 g", fois_par_jour: 4 })],
+    actifs: [actif("Doliprane", { patient_id: 1, dosage: "1 g", frequency: "4 fois par jour" })],
     patient: 1, ordres: [p("Perfalgan", { mg: 1000, prises: 4, jours: 2 })], questions: [], critique: true },
   // Contre-indications liées au terrain : Mme Morin est à 32 SA (dossier)
   { id: "S13", categorie: "terrain", texte: "Profenid 100mg IV 2 fois par jour pendant 2 jours pour Mme Morin",
