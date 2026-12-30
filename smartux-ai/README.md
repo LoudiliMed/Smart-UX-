@@ -67,6 +67,7 @@ npm test -- --testPathPattern=nlpV2            # un fichier
 node server/nlp/evaluation.js                  # banc du Write out — 35 phrases annotées
 node server/nlp/evaluation.js --modele qwen3.5:4b   # comparer un autre modèle
 node server/doctor/evaluation-doctor.js        # banc de Doctor AI — 14 questions dont 4 pièges
+npm run banc                                   # banc d'essai difficile — 264 cas (server/banc/README.md)
 ```
 
 ## Extracteur v1 (historique)
