@@ -11,6 +11,9 @@ status: proposition
 
 # SmartUX-AI — Proposition d'évolution multi-établissement
 
+> [!info] États actuels revus le 30/12/2026
+> Proposition écrite en mars 2026. Les « État actuel » décrivent désormais la version v2 : modèle local, plus de Groq hors de la démo en ligne.
+
 Ce document recense les améliorations nécessaires pour faire passer SmartUX-AI d'un prototype mono-hôpital à un produit déployable dans plusieurs établissements de santé. Chaque section identifie l'état actuel, le problème que cela pose à l'échelle, et les actions concrètes à mener.
 
 ---
@@ -31,11 +34,11 @@ Un deuxième hôpital ne peut pas être branché sans dupliquer et modifier le c
 
 - **Multi-tenant par `hospital_id`** : ajouter une colonne `hospital_id` sur chaque table et filtrer toutes les requêtes par établissement connecté
 - **Migrer SQLite vers PostgreSQL** : SQLite ne supporte pas la concurrence multi-utilisateurs ; PostgreSQL avec schémas séparés par établissement ou row-level security
-- ~~**Variables d'environnement** : déplacer la clé Groq, le port, la chaîne de connexion DB dans un fichier `.env` — ne jamais hardcoder en clair dans `server.js`~~ **Fait** — `GROQ_API_KEY`, `PORT`, `DB_PATH` dans `.env`, validation au démarrage
+- ~~**Variables d'environnement** : déplacer les secrets, le port et la chaîne de connexion DB dans un fichier `.env`~~ **Fait** — `JWT_SECRET`, `PORT`, `DB_PATH`, `LLM_MODEL` dans `.env`
 - **Configuration par établissement** : fichier `hospital.config.json` par instance (nom, logo, services, formulaire médicamenteux local)
 
 > [!done] Résolu
-> La clé API Groq, le port et le chemin DB sont dans `.env` (fichier ignoré par git). `server.js` valide la présence de `GROQ_API_KEY` au démarrage et refuse de lancer le serveur si elle est absente. Un `.env.example` documente les variables attendues.
+> Les réglages sont dans `.env` (fichier ignoré par git) et décrits dans `.env.example`. Aucune clé d'API n'est nécessaire : le modèle tourne en local.
 
 ---
 
@@ -43,9 +46,9 @@ Un deuxième hôpital ne peut pas être branché sans dupliquer et modifier le c
 
 ### Etat actuel
 
-- Mots de passe en clair dans le tableau `DB_STAFF` (`"sophie2024"`, `"admin"`)
-- Biométrie simulée : la caméra s'ouvre mais aucune vraie reconnaissance faciale n'est effectuée
-- Pas de session persistante — rechargement = déconnexion
+- Mots de passe hachés (scrypt) en base, comptes de démonstration créés par le code
+- Reconnaissance faciale comparée côté serveur, sans détection du vivant ; badge RFID simulé
+- Jeton JWT de 15 min, renouvelé par un cookie httpOnly de 7 jours ; déconnexion après 15 min d'inactivité
 - Pas de MFA
 
 ### Problèmes à l'échelle
@@ -56,10 +59,10 @@ Chaque hôpital a son propre annuaire (Active Directory, LDAP). Gérer les compt
 
 - **Connexion LDAP / Active Directory** : authentifier les utilisateurs via l'annuaire existant de l'hôpital (bibliothèque `ldapjs`)
 - **SSO via SAML 2.0 ou OpenID Connect** : intégration avec les fournisseurs d'identité hospitaliers (ex. Imprivata, Microsoft Entra ID)
-- **JWT avec refresh token** : remplacer l'état React par des tokens signés, persistés en `httpOnly cookie`
+- ~~**JWT avec refresh token**~~ **Fait**
 - **MFA obligatoire** pour les niveaux d'accès 4-5 (médecins, chirurgiens)
 - **Vraie biométrie** : intégration SDK lecteur d'empreinte ou reconnaissance faciale certifiée (Imprivata OneSign, Aware)
-- **Gestion des sessions** : timeout automatique après inactivité (15 min), révocation centralisée
+- **Gestion des sessions** : ~~timeout après inactivité (15 min)~~ **fait** ; révocation centralisée à faire
 
 > [!important] Exigence réglementaire
 > L'accès aux données de santé doit être traçable nominativement. Un mot de passe partagé ou hardcodé invalide toute conformité HDS et RGPD.
@@ -98,9 +101,9 @@ Chaque hôpital possède déjà un DPI (Dossier Patient Informatisé) — Crossw
 
 ### Etat actuel
 
-- HTTP en clair (pas de HTTPS)
-- Aucun audit trail des actions utilisateur ou des recommandations IA
-- Noms de patients remplacés par `H-{id}` dans les prompts IA (bonne pratique déjà en place)
+- HTTP en clair sur un poste local ; HTTPS sur la démo en ligne (Render)
+- Journal des accès en place (`access_log`) ; le contenu des recommandations IA n'y est pas enregistré
+- Modèle local : les dossiers ne sortent pas de la machine. Noms remplacés par `H-{id}` pour un modèle distant et pour l'analyse IA
 - DPA (Data Processing Agreement) avec l'hôpital non encore signé
 - Aucun chiffrement des données au repos
 
@@ -151,27 +154,27 @@ Une prescription non validée et non signée n'a aucune valeur légale. Le circu
 
 ### Etat actuel
 
-- API Groq externe (`api.groq.com`) avec modèle `llama-3.3-70b-versatile`
-- Clé API unique hardcodée — toutes les requêtes passent par Groq
-- Les données patient sont envoyées à un service cloud externe
-- Pas de fine-tuning sur la terminologie médicale française
-- Confiance NLP estimée grossièrement par le nombre de champs extraits
+- **Ministral 3 8B en local** (Ollama) : aucun appel à Groq, aucune clé, aucun coût d'API
+- Le modèle extrait, des règles testées décident ; une valeur absente de la phrase est rejetée
+- Alertes par règles déterministes ; l'analyse du modèle n'est qu'un complément non bloquant
+- Exception : la démo en ligne (Render) utilise encore Groq, avec des données fictives
+- Essai de fine-tuning (`finetune/`, Llama 3.2 3B) abandonné au profit de Ministral
 
 ### Problèmes à l'échelle
 
-Envoyer des données de santé (même tokenisées `H-{id}`) vers un service cloud externe pose un problème RGPD tant qu'un DPA avec Groq/Meta n'est pas signé et que l'hébergement ne reste pas en zone HDS.
+Le modèle local demande une carte graphique par poste, ou un serveur partagé dans l'établissement. La démo en ligne ne doit jamais recevoir de vraies données : Groq est un service externe, sans accord de traitement ni hébergement HDS. L'audio de la dictée passe aussi par un service externe (Google avec Chrome).
 
 ### Actions
 
-- **Modèle local ou cloud souverain** : déployer un LLM on-premise (Ollama + Mistral 7B instruct ou Meditron) ou utiliser un fournisseur certifié HDS (OVHcloud AI, Scaleway)
+- ~~**Modèle local**~~ **Fait** — Ministral 3 8B avec Ollama. Reste à dimensionner un serveur partagé pour un établissement
 - **Fine-tuning NLP médical français** : entraîner sur un corpus d'ordonnances et de comptes-rendus hospitaliers anonymisés pour améliorer l'extraction (patient, médicament, dose, voie, fréquence)
-- **Score de confiance réel** : calculer un score basé sur les champs extraits vs. attendus, avec seuil d'alerte si confiance < 60%
+- ~~**Score de confiance réel**~~ **Remplacé** par l'ancrage dans la phrase et des questions sur les informations manquantes
 - **Fallback dégradé** : si l'API IA est indisponible, proposer un formulaire manuel structuré plutôt qu'un échec silencieux
 - **Cache des requêtes NLP** : éviter de rappeler l'API pour des phrases identiques (Redis TTL 1h)
-- **Modèle d'alerte spécialisé** : remplacer le LLM généraliste pour les alertes par une base de règles structurée (Thériaque, Vidal) + LLM uniquement pour le texte explicatif
+- **Alertes par règles** : ~~remplacer le LLM~~ **fait** (18 groupes, 23 règles) ; reste à brancher une base certifiée (Thériaque, Vidal)
 
 > [!important] Confidentialité des données IA
-> Même avec tokenisation `H-{id}`, les constantes vitales, allergies et traitements transmis au prompt constituent des données de santé. Un accord de traitement conforme RGPD avec le fournisseur IA est obligatoire.
+> Même avec tokenisation `H-{id}`, les constantes vitales, allergies et traitements transmis au prompt constituent des données de santé. Un accord de traitement conforme RGPD avec le fournisseur IA est obligatoire dès que le modèle est hébergé hors de l'établissement.
 
 ---
 
@@ -222,16 +225,16 @@ Envoyer des données de santé (même tokenisées `H-{id}`) vers un service clou
 
 ### Etat actuel
 
-- Tout le frontend dans un seul fichier `SmartUX_AI_Bots.jsx` (~1700 lignes)
+- Frontend découpé en composants sous `src/components/`
 - JavaScript uniquement, pas de TypeScript
 - Styles inline exclusivement
-- Tests unitaires `@testing-library/react` sur `ChatPanel` uniquement
+- 159 tests unitaires, 9 tests du serveur, banc d'essai de 297 cas
 - Pas de CI/CD, pas de tests E2E
 
 ### Actions
 
 - **TypeScript** : typer les entités métier (`Patient`, `Prescription`, `Staff`, `Alert`) pour éviter les erreurs silencieuses à l'exécution
-- **Découpage en composants** : séparer `NLPBot`, `ChatPanel`, `AlertSystem`, `DossierPanel`, etc. en fichiers distincts sous `src/components/`
+- ~~**Découpage en composants**~~ **Fait**
 - **Système de design** : extraire la palette de couleurs et les atomes UI (`Btn`, `Badge`) dans `src/design-system/`
 - **Tests E2E** : Playwright ou Cypress couvrant les parcours critiques (saisie NLP → prescription → validation pharmacien)
 - **CI/CD** : pipeline GitHub Actions (lint + tests + build) sur chaque PR
@@ -254,7 +257,7 @@ Le tableau ci-dessous classe chaque initiative par impact clinique et effort d'i
 | Workflow validation pharmacien    | Critique        | Elevé      | Phase 2            |
 | Signature électronique CPS        | Critique        | Elevé      | Phase 2            |
 | Connecteur HL7 FHIR R4            | Elevé           | Elevé      | ~~Phase 2~~ Fait   |
-| Modèle IA local / cloud souverain | Elevé           | Elevé      | Phase 2            |
+| Modèle IA local / cloud souverain | Elevé           | Elevé      | ~~Phase 2~~ Fait   |
 | Alertes Thériaque / Vidal         | Elevé           | Moyen      | Phase 2            |
 | Responsive tablette               | Moyen           | Moyen      | Phase 3            |
 | TypeScript + découpage composants | Moyen           | Elevé      | Phase 3            |
@@ -274,8 +277,8 @@ Le tableau ci-dessous classe chaque initiative par impact clinique et effort d'i
 
 > [!abstract] Ce qui bloque un déploiement aujourd'hui
 > Trois points sont bloquants avant tout déploiement, même dans un cadre pilote interne :
-> 1. **Sécurité** : HTTP en clair + clé API hardcodée + mots de passe en clair
-> 2. **Authentification** : mots de passe hardcodés incompatibles avec tout annuaire hospitalier
-> 3. **Hébergement** : données de santé envoyées à Groq sans DPA — illégal sans accord explicite
+> 1. **Sécurité** : pas de HTTPS sur l'installation locale, aucun audit de sécurité externe
+> 2. **Authentification** : comptes de démonstration, sans lien avec un annuaire hospitalier
+> 3. **Conformité** : ni marquage CE, ni validation clinique, ni hébergement HDS ; la démo en ligne (Groq) est réservée aux données fictives
 
 Le prototype démontre la valeur du concept (NLP médical, alertes IA, chatbot clinique contextuel). Le chemin vers un produit déployable en établissement nécessite principalement des investissements en sécurité, conformité et interopérabilité — la logique métier et l'UX étant déjà solides.

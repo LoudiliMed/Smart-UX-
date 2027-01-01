@@ -1,147 +1,81 @@
-# Sequence utilisateur -- NLPBot (Write out)
+# Séquence utilisateur — Write out (saisie en langage naturel)
+
+> À jour au 30/12/2026. Remplace l'ancien NLPBot (moteur v1). Le nom du fichier est conservé pour ne pas casser les liens.
 
 ## Acteurs
 
-- Utilisateur (medecin / prescripteur)
-- NLPBot (composant Write out)
-- AlertSystem (verification securite -- voir 03-alertsystem.md)
-- Serveur (`POST /api/claude`, `POST /api/prescriptions`)
-- Groq API (LLM llama-3.3-70b)
+- Utilisateur (médecin / prescripteur)
+- `WriteOut.jsx` (interface)
+- Serveur Express (`/api/nlp/v2`, `/api/nlp/v2/analyse-ia`, `/api/nlp/v2/valider`)
+- Ollama, modèle local `ministral-3:8b`
+- SQLite (`prescriptions`)
 
-## Resume
+## 1. Analyse de la phrase
 
-L'utilisateur dicte ou tape une phrase medicale en langage naturel.
-Le systeme extrait les champs structures (patient, medicament, dose, voie, frequence),
-pose 3 questions de confirmation, verifie la securite, puis enregistre la prescription.
-
----
-
-## Sequence : Saisie NLP complete
-
-### Phase 1 -- Extraction NLP
-
-```
-Utilisateur              NLPBot                  Serveur              Groq
-    |                       |                       |                    |
-    |-- tape ou dicte       |                       |                    |
-    |   "Prescrire 500mg    |                       |                    |
-    |   Doliprane per os    |                       |                    |
-    |   toutes les 6h       |                       |                    |
-    |   pour Dupont" ------>|                       |                    |
-    |                       |                       |                    |
-    |-- clique "Analyser"-->|                       |                    |
-    |                       |-- POST /api/claude -->|                    |
-    |                       |   system: prompt NLP  |-- chat/completions |
-    |                       |   user: phrase brute  |   llama-3.3-70b -->|
-    |                       |                       |<-- JSON structure -|
-    |                       |<-- {content} ---------|                    |
-    |                       |                       |                    |
-    |<-- affiche extraction |                       |                    |
-    |   patient: Dupont     |                       |                    |
-    |   medicament: Dolip.  |                       |                    |
-    |   dose: 500mg         |                       |                    |
-    |   voie: per os        |                       |                    |
-    |   frequence: /6h      |                       |                    |
-    |   confiance: 85%      |                       |                    |
+```mermaid
+sequenceDiagram
+    actor U as Médecin
+    participant W as WriteOut
+    participant S as Serveur (règles)
+    participant O as Ollama (local)
+    U->>W: phrase libre, un ou plusieurs ordres
+    W->>S: POST /api/nlp/v2 { texte, contexte }
+    alt salutation ou question évidente
+        S-->>W: réponse immédiate, sans modèle
+    else ordre médical
+        S->>O: extraction, sortie imposée par un schéma JSON
+        O-->>S: extraits de la phrase
+        S->>S: ancrage, normalisation, référentiel, complétude, contrôles
+        S-->>W: ordonnance rédigée, alertes, 0 à 2 questions
+    end
+    W-->>U: affichage
 ```
 
-### Phase 2 -- Dialogue interactif (3 questions)
+## 2. Informations manquantes
 
-```
-Utilisateur              NLPBot
-    |                       |
-    |<-- "Quel est le       |
-    |   delai imparti ?" ---|
-    |                       |
-    |-- "2h" -------------->|
-    |                       |-- parseDelay("2h")
-    |                       |   -> valide
-    |                       |
-    |<-- "Combien de fois   |
-    |   par jour ?" --------|
-    |                       |
-    |-- "3" --------------->|
-    |                       |-- parsePositiveInt("3")
-    |                       |   -> valide
-    |                       |
-    |<-- "Pour combien de   |
-    |   jours ?" -----------|
-    |                       |
-    |-- "7" --------------->|
-    |                       |-- parseNbJours("7")
-    |                       |   -> valide
-    |                       |
-    |<-- confirmation :     |
-    |   "Delai: 2h          |
-    |    3x/jour            |
-    |    7 jours" ----------|
+Le médecin répond en texte libre à la question, ou remplit directement la case orange « à préciser ».
+Les cases remplies et les réponses simples sont traitées par le code, **sans appel au modèle**.
+
+```mermaid
+sequenceDiagram
+    actor U as Médecin
+    participant W as WriteOut
+    participant S as Serveur (règles)
+    U->>W: « 10 » dans la case durée, puis Entrée
+    W->>S: POST /api/nlp/v2 { etat, saisies }
+    S->>S: complète et recalcule les contrôles
+    S-->>W: ordonnance à jour
 ```
 
-### Phase 3 -- Alertes (en parallele)
+## 3. Analyse IA, puis validation
 
-```
-(Voir 03-alertsystem.md pour la sequence complete)
-
-NLPBot detecte un medicament + un patient selectionne
-  -> AlertSystem se declenche automatiquement (debounce 1.2s)
-  -> Banniere(s) d'alerte affichee(s) sous l'extraction
-```
-
-### Phase 4 -- Enregistrement
-
-```
-Utilisateur              NLPBot                  Serveur              SQLite
-    |                       |                       |                    |
-    |-- clique              |                       |                    |
-    |   "Enregistrer dans   |                       |                    |
-    |   SILLAGE" ---------->|                       |                    |
-    |                       |-- POST                |                    |
-    |                       |   /api/prescriptions->|                    |
-    |                       |   {patient_id,        |-- INSERT INTO     |
-    |                       |    drug_name_free,    |   prescriptions -->|
-    |                       |    dosage, route,     |                    |
-    |                       |    frequency,         |<-- OK ------------|
-    |                       |    nlp_raw_text,      |                    |
-    |                       |    nlp_extracted_json, |                    |
-    |                       |    is_validated:0}    |                    |
-    |                       |<-- {success:true} ----|                    |
-    |                       |                       |                    |
-    |<-- "Prescription      |                       |                    |
-    |   enregistree"        |                       |                    |
-    |                       |                       |                    |
-    |   (visible dans       |                       |                    |
-    |    onglet Actes)      |                       |                    |
+```mermaid
+sequenceDiagram
+    actor U as Médecin
+    participant W as WriteOut
+    participant S as Serveur (règles)
+    participant O as Ollama (local)
+    participant D as SQLite
+    W->>S: POST /api/nlp/v2/analyse-ia (ordonnance complète)
+    S->>O: dossier pseudonymisé
+    O-->>S: 2 alertes courtes au plus
+    S-->>W: complément, jamais bloquant
+    U->>W: « Valider l'ordonnance »
+    W->>S: POST /api/nlp/v2/valider
+    S->>S: recalcule tout, vérifie le droit de prescrire (niveau 4)
+    alt ordre incomplet ou alerte critique non confirmée
+        S-->>W: 409, rien n'est enregistré
+    else tout est en ordre
+        S->>D: INSERT prescriptions
+        S-->>W: lignes enregistrées
+    end
 ```
 
-## Sequence : Dictee vocale
+## Dictée vocale
 
-```
-Utilisateur              NLPBot
-    |                       |
-    |-- clique micro ------>|
-    |                       |-- SpeechRecognition
-    |                       |   lang: fr-FR
-    |                       |   start()
-    |                       |
-    |-- parle ------------->|
-    |   "Prescrire..."      |-- onresult: transcript
-    |                       |   -> remplit le champ texte
-    |                       |
-    |                       |-- onend: stop automatique
-    |                       |
-    |   (suite: Phase 1     |
-    |    comme ci-dessus)   |
-```
+Le bouton micro utilise la reconnaissance vocale du navigateur (`SpeechRecognition`, `fr-FR`). Avec Chrome, l'audio
+est traité par Google : c'est la seule partie de la saisie qui n'est pas locale. Le texte reconnu remplit le champ.
 
-## Sequence : Export PDF
+## Export PDF
 
-```
-Utilisateur              NLPBot
-    |                       |
-    |-- clique              |
-    |   "Exporter PDF" ---->|
-    |                       |-- exportPDF(prescription)
-    |                       |   -> genere et telecharge
-    |                       |   un fichier PDF
-    |<-- telechargement ----|
-```
+Une ordonnance (médicaments) et une demande d'examens et d'actes, selon le contenu.

@@ -8,7 +8,9 @@ Ne pas confondre avec **Chat-Sillage** (autre équipe). Installation : `../INSTA
 - **Frontend** : React 19 (CRA), port **3000** — **Backend** : Express 5 (`server.js`), port **3001**
 - **DB** : SQLite (`better-sqlite3`, `sillage.db`, non versionnée)
 - **Auth** : JWT 15 min + refresh 7 j (cookie httpOnly) ; droits par niveau dans `src/constants/droits.js`
-- **Modèle** : Ollama `ministral-3:8b` (`localhost:11434`) ; secours cloud `LLM_BACKEND=groq` (noms pseudonymisés)
+- **Modèle** : Ollama `ministral-3:8b` (`localhost:11434`), **100 % local : aucun appel à Groq, aucun coût d'API**.
+  Groq (`LLM_BACKEND=groq`) ne sert plus qu'à la démo en ligne sur Render ; ne pas le compter ailleurs
+- **Contexte de référence** : `PROJECT_CONTEXT.md`. Périmés : `REVUE_COMPLETE.md`, `graphiques/`, `finetune/`
 
 ## Principe : le LLM extrait, le code décide
 

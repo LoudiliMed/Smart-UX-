@@ -25,9 +25,9 @@ Guide pas à pas pour faire tourner l'application sur son poste. Compter **20 à
 | Mémoire vive | 16 Go | 16 Go et plus |
 | Carte graphique | aucune (lent : plusieurs dizaines de secondes par phrase) | **8 Go de mémoire vidéo** (NVIDIA) ou Mac Apple Silicon (M1 et plus) : environ 3 s par phrase |
 | Espace disque | ~7 Go | ~7 Go : modèle ~6 Go, dépendances ~450 Mo, base des médicaments ~10 Mo |
-| Réseau | pour l'installation | Ensuite, seul l'export PDF charge une bibliothèque en ligne (jsPDF) |
+| Réseau | pour l'installation | Ensuite, seuls l'export PDF (jsPDF), les polices et la dictée au micro utilisent Internet. L'IA fonctionne hors ligne |
 
-**Pas de carte graphique ?** Utiliser Groq (modèle dans le cloud, gratuit) à la place d'Ollama : voir l'[étape 4](#4-configurer-optionnel). Ce mode est réservé aux **données fictives**.
+**Pas de carte graphique ?** L'application fonctionne quand même, mais lentement.
 
 ### Ports utilisés
 
@@ -100,21 +100,14 @@ cp .env.example .env
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `LLM_BACKEND` | `ollama` | `ollama` (local, les données ne quittent pas la machine) ou `groq` (cloud) |
+| `LLM_BACKEND` | `ollama` | Modèle local. À ne pas changer sur un poste de travail (voir la note ci-dessous) |
 | `LLM_MODEL` | `ministral-3:8b` | Modèle Ollama utilisé |
 | `OLLAMA_URL` | `http://localhost:11434` | Adresse d'Ollama |
 | `LLM_NUM_CTX` | `8192` | Taille de la fenêtre de contexte |
-| `GROQ_API_KEY` | — | Obligatoire si `LLM_BACKEND=groq` |
-| `GROQ_MODEL` | `openai/gpt-oss-120b` | Modèle Groq |
 | `JWT_SECRET` | valeur de développement ; aléatoire en production | **À définir** sur un déploiement public, sinon chaque redémarrage ferme les sessions |
 | `BADGE_SIMULE` | allumé en développement, éteint en production | `1` pour l'allumer, `0` pour l'éteindre |
 
-**Mode Groq (sans carte graphique)** :
-
-1. Créer une clé gratuite sur [console.groq.com](https://console.groq.com), rubrique **API Keys**.
-2. Dans `.env`, écrire `LLM_BACKEND=groq` et `GROQ_API_KEY=` suivi de la clé.
-
-L'offre gratuite limite le débit (environ 8 000 jetons par minute) : des requêtes très rapprochées peuvent être refusées quelques secondes.
+**Aucune clé d'API n'est nécessaire.** La valeur `LLM_BACKEND=groq` ne sert qu'à la démo en ligne sur Render, qui n'a pas de carte graphique (voir le [README](README.md#déploiement-render)).
 
 > Le fichier `.env` est ignoré par git. **Ne jamais le publier** : il peut contenir une clé personnelle.
 
@@ -160,7 +153,7 @@ Le navigateur s'ouvre sur [http://localhost:3000](http://localhost:3000).
 ## 7. Se connecter et vérifier
 
 1. Se connecter avec l'un des comptes de démonstration listés dans le README (section **Connexion → Comptes disponibles**), par mot de passe ou par badge simulé.
-2. Ouvrir l'onglet **Paramètres** : la ligne « Modèle LLM » doit indiquer `ministral-3:8b — local (Ollama)`, ou le modèle Groq.
+2. Ouvrir l'onglet **Paramètres** : la ligne « Modèle LLM » doit indiquer `ministral-3:8b — local (Ollama)`.
 3. Dans **Write out**, taper par exemple :
 
    > Doliprane 1 g toutes les 6 h pendant 3 jours pour M. Dupont
@@ -206,8 +199,7 @@ node server/doctor/evaluation-doctor.js
 | « Failed to fetch » ou erreur réseau dans l'interface | Le serveur n'est pas lancé | Lancer `node server.js` (Terminal 1) et attendre quelques secondes |
 | Write out ne répond pas ou renvoie une erreur de modèle | Ollama est arrêté ou le modèle est absent | `ollama list` doit afficher `ministral-3:8b`, sinon `ollama pull ministral-3:8b` |
 | `model not found` ou erreur au chargement du modèle | Version d'Ollama trop ancienne | Mettre Ollama à jour |
-| Réponses très lentes | Pas de carte graphique, ou carte trop petite | Variables Ollama de l'étape 2, ou passer en mode Groq |
-| Erreur 429 en mode Groq | Limite de l'offre gratuite atteinte | Attendre quelques secondes |
+| Réponses très lentes | Pas de carte graphique, ou carte trop petite | Variables Ollama de l'étape 2 |
 | `EADDRINUSE: 3001` ou `3000` | Une ancienne instance tourne encore | Fermer l'autre terminal, ou arrêter le processus qui occupe le port |
 | `npm install` échoue sur `better-sqlite3` | Version de Node non prise en charge | Installer Node 22 LTS, supprimer `node_modules`, relancer `npm install` |
 | « Échec du chargement des modèles » à la connexion faciale | Dossier `public/models` incomplet | Récupérer de nouveau le code complet |

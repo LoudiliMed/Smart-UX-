@@ -21,7 +21,8 @@ utilise des URLs relatives, sans problème de CORS. Ouvrir http://localhost:3000
 Build de production en local : `npm run build && node server.js`, puis http://localhost:3001
 (Express sert le build React).
 
-Sans GPU : `LLM_BACKEND=groq` et `GROQ_API_KEY` dans `.env` (données fictives uniquement).
+L'IA tourne entièrement en local : aucune clé d'API, aucun appel à Groq. Seule la démo en ligne sur Render
+utilise encore Groq (voir le [README principal](../README.md#démo-en-ligne)).
 
 ## Variables d'environnement
 
@@ -29,11 +30,11 @@ Toutes sont décrites dans [`.env.example`](.env.example).
 
 | Variable | Défaut | Description |
 |---|---|---|
-| `LLM_BACKEND` | `ollama` | `ollama` (local) ou `groq` (cloud, données fictives uniquement) |
+| `LLM_BACKEND` | `ollama` | Modèle local. `groq` est réservé à la démo en ligne |
 | `LLM_MODEL` | `ministral-3:8b` | Modèle Ollama |
 | `LLM_NUM_CTX` | `8192` | Fenêtre de contexte commune à tous les appels |
 | `OLLAMA_URL` | `http://localhost:11434` | Serveur Ollama |
-| `GROQ_API_KEY` · `GROQ_MODEL` | — · `openai/gpt-oss-120b` | Si `LLM_BACKEND=groq` |
+| `GROQ_API_KEY` · `GROQ_MODEL` | — · `openai/gpt-oss-120b` | Démo en ligne uniquement ; ignorées en local |
 | `JWT_SECRET` | secret de dev ; aléatoire en production | **À définir en production** (sinon sessions perdues au redémarrage) |
 | `BADGE_SIMULE` | allumé en dev, éteint en production | `1` pour l'allumer, `0` pour l'éteindre |
 | `CORS_ORIGIN` | `http://localhost:3000` | Origine autorisée du front |
