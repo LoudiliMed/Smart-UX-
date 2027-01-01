@@ -4,13 +4,14 @@
 
 - Utilisateur (personnel hospitalier)
 - DossierPanel, ObservationsPanel, ImageriePanel, ParametresPanel
-- Donnees statiques (`database.js`)
+- Serveur (`GET /api/patients`, `GET /api/patients/:id`)
 
 ## Resume
 
 Quatre onglets en lecture seule (sauf Parametres) affichant les donnees cliniques
-du patient selectionne. Pas d'appel serveur -- toutes les donnees viennent de
-`database.js` (tableaux statiques).
+du patient selectionne. Les donnees sont demandees au serveur apres la connexion
+(`src/hooks/useDossiers.js`) et filtrees selon les droits. Aucun dossier patient n'est
+inclus dans le JavaScript du site. `database.js` n'est lu que par le serveur.
 
 ---
 
@@ -45,7 +46,7 @@ Utilisateur              Header                  DossierPanel
 +-------------------------------------------+
 ```
 
-Source : `DB_PATIENTS` + `KNOWN_ALLERGIES` + `prescriptions` (props)
+Source : `/api/patients` et `/api/prescriptions`
 
 ---
 
@@ -89,7 +90,7 @@ Constantes vitales (tableau) :
 +--------+------+--------+-----+-----+-----+
 ```
 
-Source : `DB_OBSERVATIONS` + `DB_CONSTANTES`
+Source : `/api/patients/:id` (droit clinique requis)
 
 ---
 
@@ -125,7 +126,7 @@ Filtres : [Tous] [En attente] [Disponible] [Realise]
 +-------------------+-------------------+
 ```
 
-Source : `DB_IMAGERIE`
+Source : `/api/patients/:id` (droit d'imagerie requis)
 
 ---
 
@@ -190,4 +191,7 @@ Preferences d'affichage :
 +-------------------------------------------+
 ```
 
-Source : `sessionStorage.sillage_user` + `localStorage` + `ACCESS_PERMISSIONS`
+Le niveau 5 y voit aussi le journal des acces (`/api/journal`).
+
+Source : `sessionStorage.sillage_user`, `localStorage` (preferences d'affichage uniquement),
+`src/constants/droits.js`, `/api/health`

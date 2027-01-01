@@ -37,3 +37,7 @@ yarn-error.log*
 
 # Base publique des médicaments : fichiers téléchargés et référentiel généré (npm run bdpm)
 data/bdpm/
+
+# Banc d'essai : réponses du modèle en cache et rapports locaux
+server/banc/.cache/
+server/banc/rapports/

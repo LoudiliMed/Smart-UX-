@@ -1,147 +1,44 @@
-# Sequence utilisateur -- Doctor AI (ChatPanel)
+# Séquence utilisateur — Doctor AI
+
+> À jour au 30/12/2026.
 
 ## Acteurs
 
 - Utilisateur (personnel hospitalier)
-- ChatPanel (drawer lateral droit, 380px)
-- Serveur (`POST /api/claude-stream`)
-- Groq API (SSE streaming, llama-3.3-70b)
+- `ChatPanel.jsx` (tiroir latéral droit)
+- Serveur Express (`POST /api/doctor-ai`)
+- Ollama, modèle local `ministral-3:8b`
 
-## Resume
+## Question et réponse
 
-Assistant conversationnel IA contextuel. L'utilisateur pose des questions cliniques
-en texte ou par dictee vocale. L'IA repond en streaming (mot par mot) avec le contexte
-complet de tous les patients de la base.
-
----
-
-## Sequence : Question texte avec reponse streaming
-
-```
-Utilisateur              ChatPanel               Serveur              Groq
-    |                       |                       |                    |
-    |-- clique "Doctor AI"  |                       |                    |
-    |   dans le header ---->|                       |                    |
-    |                       |-- ouvre drawer 380px  |                    |
-    |                       |                       |                    |
-    |-- tape une question   |                       |                    |
-    |   "Quelles sont les   |                       |                    |
-    |   allergies du        |                       |                    |
-    |   patient H-1 ?" --->|                       |                    |
-    |                       |                       |                    |
-    |-- clique "Envoyer" -->|                       |                    |
-    |                       |-- construit messages: |                    |
-    |                       |   [system: prompt +   |                    |
-    |                       |    context patients + |                    |
-    |                       |    focus H-{id},      |                    |
-    |                       |    ...historique,      |                    |
-    |                       |    user: question]    |                    |
-    |                       |                       |                    |
-    |                       |-- POST                |                    |
-    |                       |   /api/claude-stream->|                    |
-    |                       |                       |-- stream: true --->|
-    |                       |                       |                    |
-    |                       |                       |<-- data: token1 --|
-    |                       |<-- SSE: "Analyse" ----|                    |
-    |<-- affiche "Analyse"  |                       |                    |
-    |                       |                       |<-- data: token2 --|
-    |                       |<-- SSE: " assistee" --|                    |
-    |<-- affiche " assistee"|                       |                    |
-    |                       |                       |                    |
-    |   ... (token par      |                       |<-- data: tokenN --|
-    |        token) ...     |<-- SSE: tokenN -------|                    |
-    |                       |                       |                    |
-    |                       |                       |<-- data: [DONE] --|
-    |                       |<-- fin du stream -----|                    |
-    |                       |                       |                    |
-    |<-- reponse complete --|                       |                    |
-    |   avec disclaimer     |                       |                    |
+```mermaid
+sequenceDiagram
+    actor U as Soignant
+    participant C as ChatPanel
+    participant S as Serveur
+    participant O as Ollama (local)
+    U->>C: question sur un ou plusieurs patients
+    C->>S: POST /api/doctor-ai { question, historique, focus_patient_id }
+    S->>S: construit le dossier de tous les patients, filtré selon les droits
+    S->>O: consigne, dossier sourcé, question
+    loop au fur et à mesure
+        O-->>S: fragment
+        S-->>C: SSE { t }
+        C-->>U: texte affiché
+    end
+    S->>S: vérifie les sources, chiffres, dates et calculs
+    S-->>C: SSE { fin, sources, verification, meta }
+    C-->>U: sources cliquables, « Vérifié » ou « À vérifier »
 ```
 
-## Sequence : Question par dictee vocale
+Pour un utilisateur sans droit clinique, la réponse n'est pas affichée au fur et à mesure : le serveur la relit d'abord.
 
-```
-Utilisateur              ChatPanel
-    |                       |
-    |-- clique micro ------>|
-    |   (entre input        |-- SpeechRecognition
-    |    et "Envoyer")      |   lang: fr-FR
-    |                       |   start()
-    |                       |
-    |-- parle :             |
-    |   "Quel traitement    |
-    |   pour H-3 ?" ------>|-- onresult: transcript
-    |                       |   -> remplit le champ
-    |                       |
-    |                       |-- onend: arret auto
-    |                       |
-    |   (suite: envoi       |
-    |    automatique ou     |
-    |    clic "Envoyer")    |
-```
+## Règles
 
-## Contexte envoye a l'IA
-
-```
-ChatPanel                buildAllPatientsContext
-    |                       |
-    |-- appelle ----------->|
-    |                       |-- pour chaque patient :
-    |                       |   ## Patient H-{id}
-    |                       |   - constantes (dernieres)
-    |                       |   - allergies (KNOWN_ALLERGIES)
-    |                       |   - note clinique recente
-    |                       |   - imagerie (DB_IMAGERIE)
-    |                       |   - prescriptions actives
-    |                       |
-    |<-- texte context -----|
-    |                       |
-    |-- ajoute focusLine :  |
-    |   "Le personnel a     |
-    |   selectionne H-{id}" |
-    |   (ou "aucun patient  |
-    |   selectionne")       |
-```
-
-## Sequence : Changement de patient selectionne
-
-```
-Utilisateur              ChatPanel
-    |                       |
-    |-- selectionne un      |
-    |   autre patient ----->|
-    |                       |-- efface l'historique
-    |                       |   de conversation
-    |                       |
-    |                       |-- met a jour focusLine
-    |                       |   avec nouveau H-{id}
-    |                       |
-    |<-- chat vide, pret ---|
-    |   pour nouvelles      |
-    |   questions           |
-```
-
-## Sequence : Erreur serveur
-
-```
-Utilisateur              ChatPanel               Serveur
-    |                       |                       |
-    |-- envoie question --->|                       |
-    |                       |-- POST /api/claude -->|
-    |                       |   stream              |
-    |                       |                       |
-    |                       |<-- [ERROR] message ---|
-    |                       |   ou fetch echoue     |
-    |                       |                       |
-    |<-- bulle rouge :      |                       |
-    |   "Impossible de      |                       |
-    |   contacter le        |                       |
-    |   serveur..." --------|                       |
-```
-
-## Regles de securite
-
-- Anonymisation : les prompts utilisent `H-{patient_id}`, jamais le nom reel
-- Regle 7 du system prompt : "Ne cite JAMAIS le nom d'un patient"
-- Disclaimer auto-prepend si l'IA l'omet
-- L'IA ne diagnostique pas -- elle propose des hypotheses
+- Le navigateur n'envoie que la question et l'historique ; le dossier est construit par le serveur.
+- Niveau 1 : identité seulement. Niveau 2 : pas d'imagerie.
+- Une information absente est déclarée « non renseignée ».
+- En local, les noms restent sur la machine. Sur la démo en ligne, qui utilise un modèle distant, ils sont remplacés
+  par `H-{id}` avant l'envoi.
+- L'historique est conservé quand on change de patient ; un bouton ouvre une nouvelle conversation.
+- L'IA propose des hypothèses, elle ne pose pas de diagnostic.

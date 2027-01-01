@@ -47,7 +47,7 @@ function reducteur(etat, action) {
 
 // ── Rendu d'une réponse : listes, gras, citations en pastilles ───────────────
 
-const RE_CITATION = /\[((?:REF|P\d+|(?:OBS|CST|IMG|RX)-\d+)(?:[,;\s]+(?:REF|P\d+|(?:OBS|CST|IMG|RX)-\d+))*)\]/g;
+const RE_CITATION = /\[((?:REF|P\d+|(?:OBS|CST|IMG|RX|CTL)-\d+)(?:[,;\s]+(?:REF|P\d+|(?:OBS|CST|IMG|RX|CTL)-\d+))*)\]/g;
 
 function Inline({ texte, sources, onSource }) {
   // Découpe : citations [OBS-3, CST-1] et gras **…**

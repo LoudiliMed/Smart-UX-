@@ -440,9 +440,17 @@ const prescriptionsActives = () => db.prepare("SELECT * FROM prescriptions WHERE
 
 app.post("/api/nlp/v2", verifyToken, tracer("WRITE_OUT_ANALYSE"), exiger("PAT_VIEW_CLINICAL"), async (req, res) => {
   try {
-    const { texte, contexte = {}, etat, question } = req.body;
-    if (!texte?.trim()) return res.status(400).json({ error: "Texte vide" });
+    const { texte, contexte = {}, etat, question, saisies } = req.body;
     const P = await nlpV2.pipeline();
+
+    // Cases « à préciser » remplies directement sur l'ordonnance : pas de modèle
+    if (etat?.ordres && Array.isArray(saisies)) {
+      const { etat: complete, erreurs } = P.appliquerSaisies(etat, saisies);
+      const resultat = P.analyser(complete, contexte, prescriptionsActives());
+      return res.json({ ...resultat, erreurs_saisie: erreurs, meta: { modele: nlpV2.MODELE, extraction_ms: null } });
+    }
+
+    if (!texte?.trim()) return res.status(400).json({ error: "Texte vide" });
     let nouvelEtat;
     let extraction_ms = null;
 
@@ -495,10 +503,19 @@ app.post("/api/nlp/v2/analyse-ia", verifyToken, tracer("WRITE_OUT_ANALYSE_IA"), 
     const message =
       `Ordonnance proposée :\n${medicaments.map((o) => `- ${o.phrase}`).join("\n")}\n\n` +
       (dejaSignale ? `Déjà signalé par le moteur de règles (NE PAS répéter) :\n${dejaSignale}\n\n` : "") +
-      "Signale uniquement les risques supplémentaires propres à CE patient (terrain, grossesse, fonction rénale, âge, poids, notes cliniques).";
+      "Signale uniquement les risques supplémentaires propres à CE patient (terrain, grossesse, fonction rénale, âge, poids, notes cliniques).\n\n" +
+      // Format court : la réponse arrive en ~3 s au lieu de 10-13 s
+      "Format court : 2 alertes AU MAXIMUM, les plus importantes, chacune en UNE phrase de 20 mots au plus, sans explication. " +
+      "N'invente aucun fait absent du dossier. S'il n'y a rien d'important, réponds seulement : Aucune alerte.";
 
-    const { texte, ms, modele } = await nlpV2.discuter(`${SYSTEM_PROMPT_ALERT}\n\n=== DOSSIER PATIENT ===\n${dossier}`, message);
-    res.json({ alertes: parseAlertBlocks(texte).map((a, i) => ({ id: `IA-${i}`, ...a })), modele, ms });
+    const { texte, ms, modele } = await nlpV2.discuter(
+      `${SYSTEM_PROMPT_ALERT}\n\n=== DOSSIER PATIENT ===\n${dossier}`, message, { maxJetons: 140 });
+    // Complément non bloquant : le modèle ne peut pas imposer une alerte critique
+    // (il en surclasse au format court). Le blocage reste réservé aux règles.
+    const alertes = parseAlertBlocks(texte).slice(0, 2).map((a, i) => ({
+      id: `IA-${i}`, ...a, gravite: a.gravite === "CRITIQUE" ? "MODERE" : a.gravite,
+    }));
+    res.json({ alertes, modele, ms });
   } catch (e) {
     console.error("[nlp/v2/analyse-ia]", e.message);
     res.status(502).json({ error: e.message });
@@ -560,13 +577,21 @@ app.post("/api/doctor-ai", verifyToken, tracer("DOCTOR_AI"), async (req, res) =>
       niveau: req.user.access_level,
       pseudonymiser: externe,
       focus: focus_patient_id,
+      question,
     });
     const messages = [
       { role: "system", content: `${promptDoctorAI(soignant)}\n\n=== DOSSIER ===\n${dossier}` },
       ...historique.slice(-6).map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: versModele(String(m.texte).slice(0, 2000)) })),
       { role: "user", content: versModele(question) },
     ];
-    const r = await nlpV2.streamer(messages, (t) => envoyer({ t: versSoignant(t) }), { signal: abandon.signal });
+    // Sans droit clinique, la réponse est relue avant l'affichage : le modèle peut inventer
+    // une allergie qui ne figure même pas dans le dossier qu'il a reçu.
+    const clinique = D.permissionsDe(req.user.access_level).clinique;
+    const r = await nlpV2.streamer(messages, (t) => { if (clinique) envoyer({ t: versSoignant(t) }); }, { signal: abandon.signal });
+    if (!clinique) {
+      r.texte = D.protegerSansDroit(r.texte);
+      envoyer({ t: versSoignant(r.texte) });
+    }
     const v = D.verifierReponse(r.texte, sources, { aujourdhui: new Date() });
     envoyer({
       fin: true,

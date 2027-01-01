@@ -4,7 +4,7 @@
 //  explicitement l'ambiguïté (homonymes, plusieurs formes d'une molécule).
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { DB_PATIENTS, DB_MEDICAMENTS, DB_CONSTANTES, KNOWN_ALLERGIES } from "../database.js";
+import { DB_PATIENTS, DB_MEDICAMENTS, DB_CONSTANTES, KNOWN_ALLERGIES, KNOWN_PREGNANCIES } from "../database.js";
 import { norm, tokens, levenshtein } from "./texte.js";
 import { rechercherSpecialite } from "./referentiel.js";
 
@@ -89,6 +89,9 @@ const CIVILITES = new Set([
   "chambre", "ch", "lit",
 ]);
 
+/** « M.Dupont » : le point collé empêche de séparer la civilité du nom. */
+const sansPointCivilite = (s) => String(s ?? "").replace(/\b(mme|mlle|mr|m|dr)\./gi, "$1 ");
+
 export const nomPatient = (p) => `${p.first_name} ${p.last_name}`;
 
 /**
@@ -96,7 +99,7 @@ export const nomPatient = (p) => `${p.first_name} ${p.last_name}`;
  * (patient ouvert à l'écran). Les homonymes deviennent une question, jamais un choix arbitraire.
  */
 export function resoudrePatient(mention, chambre, contexte = {}) {
-  const mots = tokens(mention).filter((t) => !CIVILITES.has(t) && !/^\d+$/.test(t));
+  const mots = tokens(sansPointCivilite(mention)).filter((t) => !CIVILITES.has(t) && !/^\d+$/.test(t));
   const numChambre = norm(chambre).match(/\d+/)?.[0] ?? norm(mention).match(/\b(\d{2,4})\b/)?.[1] ?? null;
 
   if (!mots.length && !numChambre) {
@@ -122,6 +125,12 @@ export function resoudrePatient(mention, chambre, contexte = {}) {
 
   const max = Math.max(...candidats.map((c) => c.score));
   candidats = candidats.filter((c) => c.score === max).map((c) => c.p);
+  // « M. Dupont, chambre 301 » alors que la 301 est celle d'un autre patient : ne pas choisir
+  const occupants = numChambre ? DB_PATIENTS.filter((p) => p.room === numChambre) : [];
+  if (mots.length && occupants.length && !candidats.some((p) => p.room === numChambre)) {
+    const deux = [...candidats, ...occupants];
+    return { statut: "ambigu", conflit: true, mention, chambre: numChambre, candidats: deux, options: deux.map(nomPatient) };
+  }
   if (candidats.length === 1) return { statut: "ok", patient: candidats[0], source: "phrase" };
   return { statut: "ambigu", candidats, options: candidats.map(nomPatient) };
 }
@@ -133,7 +142,7 @@ export function resoudrePatient(mention, chambre, contexte = {}) {
  * étant une liste fermée, cette recherche est plus fiable qu'un modèle.
  */
 export function mentionPatientDansTexte(texte) {
-  const mots = tokens(texte);
+  const mots = tokens(sansPointCivilite(texte));
   const trouves = mots.filter((m) => DB_PATIENTS.some((p) => {
     const nom = norm(p.last_name);
     return m === nom || (m.length >= 5 && levenshtein(m, nom) <= 1);
@@ -155,5 +164,6 @@ export function profilPatient(patient) {
     poids: mesures[0]?.poids ?? null,
     age,
     allergies: KNOWN_ALLERGIES[patient.patient_id] || [],
+    grossesse: KNOWN_PREGNANCIES[patient.patient_id] || null,
   };
 }

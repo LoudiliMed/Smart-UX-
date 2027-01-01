@@ -5,7 +5,9 @@
 > capable d'extraire plusieurs ordres par phrase. Ce dossier documente l'approche par
 > fine-tuning (dataset, entraînement QLoRA, export GGUF) ; il n'est plus utilisé par le serveur.
 
-Remplace l'appel cloud Groq par un modèle **Llama 3.2 3B fine-tuné** qui tourne
+> **Tout ce qui suit décrit l'ancienne version** (Groq, `NLP_BACKEND`, `/api/claude`) : rien n'en est encore utilisé.
+
+Ce modèle remplaçait l'appel cloud Groq de la v1 par un modèle **Llama 3.2 3B fine-tuné** qui tourne
 en local (Ollama), pour l'extraction structurée des ordres médicaux :
 prescription, transfert, arrêt/modification de traitement, signalement
 d'allergie, planification d'examen.

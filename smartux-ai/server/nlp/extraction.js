@@ -97,11 +97,11 @@ async function extraire(phrase, { contexte = null, modele = MODELE } = {}) {
 }
 
 /** Appel à Groq sans contrainte de schéma : la conversation est envoyée message par message. */
-async function discuterGroq(messages, modele, temperature, signal) {
+async function discuterGroq(messages, modele, temperature, { signal, maxJetons } = {}) {
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
-    body: JSON.stringify({ model: modele, messages, temperature }),
+    body: JSON.stringify({ model: modele, messages, temperature, ...(maxJetons && { max_tokens: maxJetons }) }),
     signal,
   });
   const data = await res.json().catch(() => ({}));
@@ -114,14 +114,14 @@ async function discuterGroq(messages, modele, temperature, signal) {
  * sans contrainte de schéma.
  * @returns {Promise<{texte: string, ms: number, modele: string}>}
  */
-async function discuter(systeme, message, { modele = MODELE } = {}) {
+async function discuter(systeme, message, { modele = MODELE, maxJetons = null } = {}) {
   const messages = [{ role: "system", content: systeme }, { role: "user", content: message }];
   const t0 = Date.now();
   let texte;
   if (BACKEND === "groq") {
-    texte = await discuterGroq(messages, modele, 0.2);
+    texte = await discuterGroq(messages, modele, 0.2, { maxJetons });
   } else {
-    const corps = { model: modele, messages, stream: false, keep_alive: "30m", options: { temperature: 0.2, num_ctx: NUM_CTX } };
+    const corps = { model: modele, messages, stream: false, keep_alive: "30m", options: { temperature: 0.2, num_ctx: NUM_CTX, ...(maxJetons && { num_predict: maxJetons }) } };
     if (AVEC_REFLEXION.test(modele)) corps.think = false;
     const res = await fetch(`${OLLAMA_URL}/api/chat`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corps),
@@ -141,7 +141,7 @@ async function streamer(messages, surJeton, { modele = MODELE, signal } = {}) {
   const t0 = Date.now();
   if (BACKEND === "groq") {
     // Groq : réponse en un bloc (le streaming SSE OpenAI n'est pas branché ici)
-    const texte = await discuterGroq(messages, modele, 0, signal);
+    const texte = await discuterGroq(messages, modele, 0, { signal });
     surJeton(texte);
     return { texte, ms: Date.now() - t0, jetons_prompt: null, modele };
   }

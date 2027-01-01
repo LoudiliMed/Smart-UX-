@@ -1,114 +1,43 @@
-# Sequence utilisateur -- AlertSystem (Alertes de securite)
+# Séquence utilisateur — Alertes de sécurité
 
-## Acteurs
+> À jour au 30/12/2026. L'ancien composant AlertSystem, qui interrogeait un modèle distant, a été supprimé.
+> Le nom du fichier est conservé pour ne pas casser les liens.
 
-- AlertSystem (composant integre dans NLPBot)
-- Serveur (`POST /api/claude`)
-- Groq API (LLM llama-3.3-70b)
+## Deux étages
 
-## Resume
+| Étage | Qui décide | Où | Peut bloquer ? |
+|---|---|---|---|
+| Règles | Code déterministe | `src/nlp/completude.js`, `src/ai/interactions.js` | Oui, si l'alerte est critique |
+| Analyse IA du dossier | Ministral, en local | `/api/nlp/v2/analyse-ia` | Non |
 
-Le systeme d'alertes se declenche automatiquement quand l'utilisateur saisit
-un medicament pour un patient selectionne. Il interroge l'IA avec le dossier
-complet du patient pour detecter les interactions, allergies et contre-indications.
+Les règles couvrent les allergies (y compris par classe), les interactions (18 groupes, 23 règles, y compris entre
+médicaments de la même phrase), la dose maximale sur 24 h, le dosage inexistant, le médicament hors livret et le doublon.
 
----
+## Déroulement
 
-## Sequence : Declenchement et affichage des alertes
-
-```
-Utilisateur              NLPBot          AlertSystem              Serveur         Groq
-    |                       |                  |                      |              |
-    |-- selectionne         |                  |                      |              |
-    |   un patient -------->|                  |                      |              |
-    |                       |                  |                      |              |
-    |-- tape un nom de      |                  |                      |              |
-    |   medicament -------->|                  |                      |              |
-    |                       |-- currentDraft   |                      |              |
-    |                       |   change ------->|                      |              |
-    |                       |                  |                      |              |
-    |                       |                  |-- debounce 1.2s      |              |
-    |                       |                  |   (evite appels      |              |
-    |                       |                  |    pendant la saisie)|              |
-    |                       |                  |                      |              |
-    |                       |                  |-- buildDossierContext |              |
-    |                       |                  |   (patient,          |              |
-    |                       |                  |    prescriptions)    |              |
-    |                       |                  |                      |              |
-    |                       |                  |-- POST /api/claude ->|              |
-    |                       |                  |   system: prompt     |-- completions|
-    |                       |                  |     ALERT            |   llama-3.3->|
-    |                       |                  |   user: dossier +    |              |
-    |                       |                  |     medicament       |<-- reponse --|
-    |                       |                  |<-- {content} --------|              |
-    |                       |                  |                      |              |
-    |                       |                  |-- parseAlertResponse |              |
-    |                       |                  |   extrait lignes:    |              |
-    |                       |                  |   **CRITIQUE|...**   |              |
-    |                       |                  |                      |              |
-    |<-- affiche bannieres -|<-----------------|                      |              |
-    |   d'alerte            |                  |                      |              |
+```mermaid
+sequenceDiagram
+    actor U as Médecin
+    participant W as WriteOut
+    participant S as Serveur (règles)
+    participant O as Ollama (local)
+    W->>S: POST /api/nlp/v2
+    S->>S: contrôles par règles
+    S-->>W: alertes
+    W-->>U: affichage immédiat
+    opt ordonnance complète
+        W->>S: POST /api/nlp/v2/analyse-ia
+        S->>O: dossier pseudonymisé et ordonnance
+        O-->>S: 2 alertes au plus
+        S-->>W: gravité plafonnée à « À vérifier »
+    end
+    opt alerte critique
+        U->>W: coche « Je confirme avoir pris connaissance… »
+    end
+    U->>W: valide
+    W->>S: POST /api/nlp/v2/valider
+    S->>S: recalcule les alertes
+    S-->>W: enregistré, ou 409 si la confirmation manque
 ```
 
-## Niveaux de severite
-
-```
- CRITIQUE (rouge)
- +----------------------------------------------------+
- | Contre-indication absolue / allergie connue         |
- | Bouton obligatoire : "J'ai pris connaissance"       |
- | Non dismissible sans acquittement                   |
- +----------------------------------------------------+
-
- MODERE (ambre)
- | Interaction moderee / precaution d'emploi           |  [x]
- | Dismissible via bouton x                            |
- +----------------------------------------------------+
-
- FAIBLE (gris)
- | Information, pas de risque immediat                  |  [x]
- | Dismissible via bouton x                            |
- +----------------------------------------------------+
-
- Bandeau disclaimer (toujours present) :
- "Analyse assistee par IA -- verification clinique recommandee"
-```
-
-## Sequence : Gestion de concurrence (requestIdRef)
-
-```
-Utilisateur              AlertSystem
-    |                       |
-    |-- tape "Dolip" ------>|-- requestId = 1
-    |                       |   debounce 1.2s...
-    |                       |
-    |-- tape "Doliprane" -->|-- requestId = 2
-    |   (avant fin debounce)|   annule debounce 1
-    |                       |   debounce 1.2s...
-    |                       |
-    |                       |-- envoie requete (id=2)
-    |                       |
-    |                       |-- reponse arrive (id=2)
-    |                       |   requestIdRef === 2
-    |                       |   -> affiche les alertes
-    |                       |
-    |   (si reponse id=1    |
-    |    arrivait en retard |
-    |    -> ignoree car     |
-    |    requestIdRef != 1) |
-```
-
-## Sequence : Changement de patient
-
-```
-Utilisateur              AlertSystem
-    |                       |
-    |-- change le patient   |
-    |   selectionne ------->|
-    |                       |-- efface les alertes
-    |                       |   precedentes
-    |                       |
-    |                       |-- si medicament present :
-    |                       |   relance la verification
-    |                       |   avec le nouveau dossier
-```
+L'analyse IA dépend du modèle : si elle échoue, les règles continuent de s'appliquer.

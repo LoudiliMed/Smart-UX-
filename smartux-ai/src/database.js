@@ -85,6 +85,11 @@ export const KNOWN_ALLERGIES = {
   3: ["ibuprofène", "advil", "kétoprofène", "profenid"],
 };
 
+// Grossesses en cours (terme en semaines d'aménorrhée, à la date de l'échographie)
+export const KNOWN_PREGNANCIES = {
+  4: { sa: 32, date: "2026-03-02" },
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 //  IMAGERIE — 2 examens par patient (12 total)
 // ─────────────────────────────────────────────────────────────────────────────

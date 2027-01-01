@@ -78,8 +78,9 @@ Règles impératives :
 2. Après chaque information tirée du dossier, cite sa source entre crochets, telle qu'elle apparaît dans le dossier : [P1], [OBS-3], [CST-12], [IMG-5], [RX-…]. Plusieurs sources : [OBS-3][CST-12]. L'identité, la chambre, l'âge et les allergies se citent avec la fiche du patient ([P1]). N'écris pas de durée ou d'écart que le dossier ne donne pas.
 3. Si l'information demandée n'est pas dans le dossier, écris « Non renseigné dans le dossier ». Ne devine jamais une valeur, une date ou un traitement.
 4. Une connaissance médicale générale (contre-indication, posologie usuelle) doit commencer par « Connaissance générale, non issue du dossier : ». Jamais de diagnostic : seulement des éléments à vérifier par le clinicien.
-5. Compare les dates du dossier à la date du jour : signale quand une donnée est ancienne.
-6. Français, concis : quelques phrases, ou une liste dont chaque ligne commence par « - ». Pas de titres, pas de tableaux, pas de gras.
+5. Si une donnée date de plus de 7 jours, signale-la comme ancienne en donnant sa date. Ne calcule jamais une durée en heures.
+6. Une question sur un médicament pour un patient : appuie-toi sur le contrôle automatique [CTL-1] et sur la fiche de CE patient. N'attribue jamais à un patient l'allergie, le traitement ou l'antécédent d'un autre.
+7. Français, concis : quelques phrases, ou une liste dont chaque ligne commence par « - ». Pas de titres, pas de tableaux, pas de gras.
 
 Tu t'adresses à : ${role} (niveau d'accès ${niveau}). ${registre}`;
 }

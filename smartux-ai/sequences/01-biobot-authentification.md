@@ -4,13 +4,18 @@
 
 - Utilisateur (personnel hospitalier)
 - BioBot (ecran de connexion)
-- Serveur (`POST /api/auth`)
+- Serveur (`POST /api/auth`, `/api/auth/visage`, `/api/login/simulate`, `/api/refresh`)
 - SQLite (`staff_credentials`)
 
 ## Methodes d'authentification
 
 BioBot propose trois methodes : Biometrie, Badge RFID, Mot de passe.
-Seule la methode Mot de passe est fonctionnelle. Les deux autres sont simulees.
+- Mot de passe : verifie par le serveur (scrypt).
+- Biometrie : le navigateur calcule l'empreinte du visage, le serveur la compare.
+- Badge RFID : simule, eteint en production.
+
+Chaque methode delivre un jeton JWT de 15 min, renouvele par un cookie httpOnly de 7 jours.
+Apres 5 echecs sur un compte, il faut attendre 15 min.
 
 ---
 
@@ -40,7 +45,7 @@ Utilisateur              BioBot                  Serveur              SQLite
     |                       |                       |-- scrypt.verify    |
     |                       |                       |   (password, hash) |
     |                       |                       |                    |
-    |                       |<-- {user: staff} -----|                    |
+    |                       |<-- {user, jeton JWT} -|                    |
     |                       |                       |                    |
     |                       |-- sessionStorage      |                    |
     |                       |   .setItem(user)      |                    |

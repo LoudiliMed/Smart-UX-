@@ -15,18 +15,25 @@
 
 import { norm } from "./texte.js";
 import { nomPatient } from "./resolution.js";
+import { lireDose } from "./normalisation.js";
 
 export const INTENTIONS = ["ordres", "demande_sans_detail", "question", "hors_sujet"];
 
 const SALUTATIONS = /^(bonjour|bonsoir|salut|hello|hey|coucou|merci( beaucoup)?|ok|okay|d accord|test|ca va|au revoir)( (docteur|a toi|a vous|test))?$/;
 const INTERROGATIF = /^(est ce qu|est-ce qu|quel|quelle|quels|quelles|combien|pourquoi|comment|quand|qui |ou |c est quoi|qu est ce|y a t il|peux tu|pouvez vous|as tu|a t il|a t elle)/;
-const VERBE_ORDRE = /^(prescri|arret|stopp|suspend|augment|diminu|redui|pass|transf|fai|inject|administr|mett|met |signal|demand|program|planifi|lui |donn|pos)/;
+const VERBE_ORDRE = /^(prescri|arret|stopp|suspend|augment|diminu|redui|pass|transf|fai|inject|administr|mett|met |signal|demand|program|planifi|lui |donn|pos|ajout|debut|instaur|remplac|repren|poursui)/;
+
+// « Peux-tu prescrire … ? » demande une action ; « peut-on donner … ? » demande un avis
+const DEMANDE_POLIE = /^(?:est ce que )?(?:peux tu|tu peux|pouvez vous|vous pouvez|pourrais tu|pourriez vous) (?:me |lui |nous |aussi )*(\w+)/;
 
 /** Cas évidents, sans appel au modèle. Renvoie { type } ou null (→ extraction LLM). */
 export function prefiltrer(texte) {
   const s = norm(texte).replace(/[?!.,;]+$/g, "").trim();
   if (s.length < 3 || !/[a-z]/.test(s)) return { type: "hors_sujet" };
   if (SALUTATIONS.test(s)) return { type: "hors_sujet", salutation: true };
+  if (VERBE_ORDRE.test(s.replace(/-/g, " ").match(DEMANDE_POLIE)?.[1] ?? "")) return null;
+  // « Quand il a mal, lui donner 1 g » : une condition, pas une question
+  if (/^quand /.test(s) && !/\?\s*$/.test(texte) && lireDose(texte)) return null;
   const question = /\?\s*$/.test(texte.trim()) || INTERROGATIF.test(s);
   if (question && !VERBE_ORDRE.test(s)) return { type: "question" };
   return null;
@@ -87,6 +94,8 @@ export function reponseFiltre(type, { patient = null, salutation = false } = {})
  */
 export function decider(resultat, intention) {
   if (!resultat.vide) return null;
+  const consignes = resultat.alertes.filter((a) => a.id.startsWith("NEGATION-"));
+  if (consignes.length) return { type: "hors_sujet", message: consignes.map((a) => a.message).join(" ") };
   const type = INTENTIONS.includes(intention) && intention !== "ordres" ? intention : "hors_sujet";
   const patient = resultat.patient.statut === "ok" && resultat.patient.source !== "contexte" ? resultat.patient.patient : null;
   return reponseFiltre(type, { patient });

@@ -4,24 +4,28 @@
 //  structurée, ou null si l'extrait n'est pas interprétable. Aucun appel au LLM.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { norm, NB, versNombre } from "./texte.js";
+import { norm, enChiffres } from "./texte.js";
+
+const NB = "(\\d+(?:\\.\\d+)?)";   // après enChiffres(), un nombre s'écrit toujours ainsi
 
 // ── Dose ─────────────────────────────────────────────────────────────────────
 const UNITES = [
   [/^mg\/kg$/, "mg/kg"], [/^(mg|milligrammes?)$/, "mg"], [/^(g|gr|grammes?)$/, "g"],
   [/^(µg|mcg|ug|microgrammes?)$/, "µg"], [/^(ui|unites?|u)$/, "UI"], [/^ml$/, "mL"],
-  [/^(cp|comprimes?)$/, "comprimé"], [/^gelules?$/, "gélule"], [/^sachets?$/, "sachet"],
-  [/^gouttes?$/, "goutte"], [/^bouffees?$/, "bouffée"], [/^(ampoules?|amp)$/, "ampoule"],
+  [/^(cps?|comprimes?)$/, "comprimé"], [/^gelules?$/, "gélule"], [/^sachets?$/, "sachet"],
+  [/^(gouttes?|gttes?|gtt)$/, "goutte"], [/^bouff(ees?|s)?$/, "bouffée"], [/^(ampoules?|amp)$/, "ampoule"],
 ];
-const MOTIF_UNITE = "(mg\\/kg|mg|milligrammes?|grammes?|gr|g|µg|mcg|ug|microgrammes?|ui|unites?|u|ml|cp|comprimes?|gelules?|sachets?|gouttes?|bouffees?|ampoules?|amp)";
+const MOTIF_UNITE = "(mg\\/kg|mg|milligrammes?|grammes?|gr|g|µg|mcg|ug|microgrammes?|ui|unites?|u|ml|cps?|comprimes?|gelules?|sachets?|gouttes?|gttes?|gtt|bouff(?:ees?|s)?|ampoules?|amp)";
 
 export function lireDose(extrait) {
-  const s = norm(extrait);
+  const s = enChiffres(extrait);
+  // « 500 mg ou 1 g », « 1 à 2 comprimés » : pas une dose, un choix à trancher par le prescripteur
+  if (new RegExp(`${NB}\\s*(${MOTIF_UNITE})?\\s+(ou|a)\\s+${NB}\\s*${MOTIF_UNITE}(?![a-z])`).test(s)) return null;
   const m = s.match(new RegExp(`${NB}\\s*${MOTIF_UNITE}(?![a-z])`));
-  if (!m) return null;
-  const valeur = versNombre(m[1]);
+  if (!m || !(parseFloat(m[1]) > 0)) return null;
+  const valeur = parseFloat(m[1]);
   const unite = UNITES.find(([re]) => re.test(m[2]))?.[1];
-  if (valeur == null || !unite) return null;
+  if (!unite) return null;
   const mg = unite === "g" ? valeur * 1000 : unite === "mg" ? valeur : unite === "µg" ? valeur / 1000 : null;
   return { valeur, unite, mg, libelle: `${valeur} ${unite}` };
 }
@@ -30,60 +34,90 @@ export function lireDose(extrait) {
 export const UNITES_ORALES = new Set(["comprimé", "gélule", "sachet", "goutte"]);
 
 // ── Fréquence ────────────────────────────────────────────────────────────────
-//  Moments de prise : libellé canonique (pour la rédaction), motif, prises/jour.
-//  Les combinaisons d'abord, sinon « le matin » capterait « matin et soir ».
+//  Moments de prise : [nom en énumération, nom seul, motif]. « ce soir », « demain
+//  matin », « dès ce midi » disent un début, pas une fréquence.
+const DEBUT = "(?<!\\b(?:ce|demain|apres-demain|hier) )";
 const MOMENTS = [
-  ["matin, midi et soir", /matin,? midi et soir/, 3],
-  ["matin et soir", /matin et (le )?soir/, 2],
-  ["midi et soir", /midi et (le )?soir/, 2],
-  ["matin et midi", /matin et (le )?midi/, 2],
-  ["le matin à jeun", /matin a jeun/, 1],
-  ["à jeun", /\ba jeun\b/, 1],
-  ["au coucher", /coucher/, 1],
-  ["au réveil", /reveil/, 1],
-  // « ce soir », « demain matin », « dès ce midi » : un début, pas une fréquence
-  ["le matin", /(?<!(ce|demain|des ce|apres-demain) )\bmatin\b/, 1],
-  ["le midi", /(?<!(ce|demain|des ce) )\bmidi\b/, 1],
-  ["le soir", /(?<!(ce|demain|des ce) )\bsoir\b/, 1],
+  ["matin", "le matin", new RegExp(`${DEBUT}\\bmat(?:in)?s?\\b`)],
+  ["réveil", "au réveil", /\breveil\b/],
+  ["midi", "le midi", new RegExp(`${DEBUT}(?<!apres[- ])\\bmidis?\\b`)],
+  ["après-midi", "l'après-midi", /\bapres[- ]midi\b/],
+  ["soir", "le soir", new RegExp(`${DEBUT}\\bsoirs?\\b`)],
+  ["coucher", "au coucher", /\bcoucher\b/],
 ];
+const enumerer = (l) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} et ${l.at(-1)}`);
+
+/** Rythmes qui ne sont pas quotidiens : ni « le matin » ni un nombre de prises par jour ne les résument. */
+const PAS_QUOTIDIEN = /\bjours? sur\b|\b1 ?j(?:our)? ?\/ ?\d|(par|\/) ?(sem|semaine|mois)\b|hebdo|mensuel|tous les \d+ jours/;
+
+function lireMoments(s) {
+  // Schéma « 1-0-1 » (matin-midi-soir, puis coucher)
+  const schema = s.match(/(?<![\d-])(\d)\s*-\s*(\d)\s*-\s*(\d)(?:\s*-\s*(\d))?(?![\d-])/);
+  let presents;
+  if (schema) {
+    presents = [0, 2, 4, 5].map((m, i) => ({ m: MOMENTS[m], n: Number(schema[i + 1] || 0) })).filter((x) => x.n > 0);
+  } else {
+    // « le soir au coucher », « le matin au réveil » : une seule prise
+    const t = s.replace(/\bsoir (au |avant le )coucher\b/g, "coucher").replace(/\bmatin (au )reveil\b/g, "reveil");
+    presents = MOMENTS.filter(([, , re]) => re.test(t)).map((m) => {
+      const q = t.match(new RegExp(`(\\d+(?:\\.\\d+)?) ?(?:cps?|comprimes?|gelules?|sachets?)? ?(?:le |a |au )?(?:${m[2].source})`));
+      return { m, n: q ? parseFloat(q[1]) : null };
+    });
+  }
+  if (!presents.length) return null;
+  const jeun = /\ba jeun\b/.test(s) ? " à jeun" : "";
+  const quantites = presents.map((x) => x.n ?? 1);
+  const inegales = quantites.some((n) => n !== quantites[0]);
+  const moment = inegales
+    ? enumerer(presents.map((x, i) => `${String(quantites[i]).replace(".", ",")} ${x.m[1]}`))
+    : (presents.length === 1 ? presents[0].m[1] : enumerer(presents.map((x) => x.m[0]))) + jeun;
+  const unites = quantites.reduce((a, b) => a + b, 0);
+  return {
+    type: "n_par_jour", prises_par_jour: presents.length, moment, libelle: moment,
+    ...(unites !== presents.length && { unites_par_jour: unites }),
+  };
+}
 
 export function lireFrequence(extrait) {
-  const s = norm(extrait);
-  if (!s) return null;
+  const s = enChiffres(extrait);
+  if (!s || PAS_QUOTIDIEN.test(s)) return null;
   let m;
-  if ((m = s.match(new RegExp(`toutes? les ${NB}\\s*(h|heures?)\\b`)))) {
-    const h = versNombre(m[1]);
-    if (h > 0) return { type: "intervalle", intervalle_h: h, prises_par_jour: Math.round(24 / h), libelle: `toutes les ${h} h` };
-  }
   if ((m = s.match(new RegExp(`${NB}\\s*(x|fois|prises?)\\s*(\\/|par|p)?\\s*(j|jour|jours|24 ?h)\\b`))) ||
-      (m = s.match(/(\d+)\s*\/\s*(j|jour|24h)\b/))) {
-    const n = versNombre(m[1]);
+      (m = s.match(/(\d+)\s*\/\s*(j|jour|24 ?h)\b/))) {
+    const n = parseFloat(m[1]);
     if (n > 0) return { type: "n_par_jour", prises_par_jour: n, libelle: `${n} fois par jour` };
   }
-  const moment = MOMENTS.find(([, re]) => re.test(s));
-  if (moment) return { type: "n_par_jour", prises_par_jour: moment[2], moment: moment[0], libelle: moment[0] };
-  if (/(une fois par jour|1 fois par jour|quotidien|par jour)/.test(s)) {
+  if ((m = s.match(new RegExp(`(?:t(?:ou)?te?s? les|\\bq|\\/)\\s*${NB}\\s*(h|heures?)\\b`)))) {
+    const h = parseFloat(m[1]);
+    if (h === 24) return { type: "n_par_jour", prises_par_jour: 1, libelle: "1 fois par jour" };
+    if (h > 0) return { type: "intervalle", intervalle_h: h, prises_par_jour: Math.round(24 / h), libelle: `toutes les ${h} h` };
+  }
+  const moments = lireMoments(s);
+  if (moments) return moments;
+  if (/\ba jeun\b/.test(s)) return { type: "n_par_jour", prises_par_jour: 1, moment: "à jeun", libelle: "à jeun" };
+  if (/(quotidien|par jour|par 24 ?h)/.test(s)) {
     return { type: "n_par_jour", prises_par_jour: 1, libelle: "1 fois par jour" };
   }
-  if (/(dose unique|une seule fois|en une prise|prise unique)/.test(s)) return { type: "unique", prises_par_jour: 1, libelle: "dose unique" };
+  if (/(dose unique|1 seule fois|en 1 prise|prise unique)/.test(s)) return { type: "unique", prises_par_jour: 1, libelle: "dose unique" };
   return null;
 }
 
 // ── Durée ────────────────────────────────────────────────────────────────────
 export function lireDuree(extrait) {
-  const s = norm(extrait);
+  const s = enChiffres(extrait);
   if (!s) return null;
   if (/(nouvel ordre|long cours|\bjno\b|a vie|reevaluation)/.test(s)) {
     return { jours: null, jusqu_a_nouvel_ordre: true, libelle: "jusqu'à nouvel ordre" };
   }
+  if (/\d ?(j|jours?|semaines?|mois)? (a|ou) \d/.test(s)) return null;   // « 5 à 7 jours » : à trancher
   // Unités anglaises aussi : certains modèles traduisent malgré la consigne (« 10 days ») ;
   // l'ancrage retrouve alors « 10 jours » dans la phrase par équivalence de valeur.
-  const m = s.match(new RegExp(`${NB}\\s*(jours?|j|days?|semaines?|sem|weeks?|mois|months?|heures?|hours?|h)\\b`));
+  const m = s.match(new RegExp(`${NB}\\s*(jours?|j|days?|semaines?|sem|weeks?|mois?|months?|heures?|hours?|h)\\b`));
   if (!m) return null;
-  const n = versNombre(m[1]);
+  const n = parseFloat(m[1]);
   const u = m[2];
   const jours = u.startsWith("sem") || u.startsWith("week") ? n * 7
-    : u === "mois" || u.startsWith("month") ? n * 30
+    : u.startsWith("moi") || u.startsWith("month") ? n * 30
     : u.startsWith("h") ? n / 24 : n;
   if (!(jours > 0)) return null;
   return { jours, jusqu_a_nouvel_ordre: false, libelle: `${jours} jour${jours > 1 ? "s" : ""}` };
@@ -113,8 +147,8 @@ export function lireDebut(extrait) {
   if (/(maintenant|tout de suite|tt de suite|immediat|de suite|des que possible|\bstat\b|\bmtn\b|asap)/.test(s)) {
     return { immediat: true, libelle: "immédiat" };
   }
-  const m = s.match(new RegExp(`dans ${NB}\\s*(minutes?|min|heures?|h|jours?|j)\\b`));
-  if (m) return { immediat: false, delai: { valeur: versNombre(m[1]), unite: m[2][0] === "m" ? "min" : m[2][0] === "h" ? "h" : "j" }, libelle: s };
+  const m = enChiffres(extrait).match(new RegExp(`dans ${NB}\\s*(minutes?|min|heures?|h|jours?|j)\\b`));
+  if (m) return { immediat: false, delai: { valeur: parseFloat(m[1]), unite: m[2][0] === "m" ? "min" : m[2][0] === "h" ? "h" : "j" }, libelle: s };
   return { immediat: false, libelle: s };
 }
 
@@ -131,9 +165,9 @@ export function lirePriorite(extrait) {
 // ── Latéralité ───────────────────────────────────────────────────────────────
 export function lireLateralite(extrait) {
   const s = norm(extrait);
-  if (/(bilateral|des deux cotes|deux cotes)/.test(s)) return "Bilatéral";
-  if (/\bdroite?\b/.test(s)) return "Droit";
-  if (/\bgauche\b/.test(s)) return "Gauche";
+  if (/(bilateral|deux cotes|2 cotes)/.test(s)) return "Bilatéral";
+  if (/\b(droite?|dt|dte)\b|^d$/.test(s)) return "Droit";
+  if (/\b(gauche|gche|gch)\b|^g$/.test(s)) return "Gauche";
   return null;
 }
 
